@@ -449,6 +449,14 @@ const CONTROLS: &[Row] = &[
         names: &["1 (Slow)", "2", "3", "4", "5 (Fast)"],
         fallback: 2,
     },
+    Row {
+        key: "PAD_RUMBLE",
+        label: "Controller Vibration",
+        hint: "Allow the controller to vibrate during gameplay. Turn this off to silence controller vibration.",
+        vals: &["1", "0"],
+        names: &["On", "Off"],
+        fallback: 0,
+    },
 ];
 
 const GAME: &[Row] = &[Row {
@@ -493,6 +501,7 @@ const INI_ORDER: &[&str] = &[
     "UI_FPS_CAP",
     "KBM_GLYPHS",
     "PAD_MOUSE_SPEED",
+    "PAD_RUMBLE",
     "WINDOW_SIZE",
     "RES_SCALE",
     "SHADOWS",

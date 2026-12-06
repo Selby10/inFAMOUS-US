@@ -2285,6 +2285,52 @@ s32 cellPadGetCapabilityInfo(u32 port_no, CellPadCapabilityInfo* info)
     return CELL_OK;
 }
 
+static volatile LONG s_pad_rumble_enabled = -1;
+
+static int pad_rumble_is_enabled(void)
+{
+    LONG enabled = InterlockedCompareExchange(&s_pad_rumble_enabled, -1, -1);
+    if (enabled < 0) {
+        const char* env = getenv("PAD_RUMBLE");
+        const LONG initial = !(env && *env == '0');
+        const LONG previous = InterlockedCompareExchange(&s_pad_rumble_enabled, initial, -1);
+        enabled = previous < 0 ? initial : previous;
+    }
+    return enabled != 0;
+}
+
+/* Called by the live in-game settings menu. Turning vibration off also
+ * immediately stops motors, rather than waiting for another game effect. */
+void cellPad_set_rumble_enabled(int enabled)
+{
+    InterlockedExchange(&s_pad_rumble_enabled, enabled ? 1 : 0);
+    if (enabled) return;
+
+#if PAD_BACKEND_XINPUT
+    AcquireSRWLockShared(&s_host_lock);
+    for (u32 port = 0; port < 4; port++) {
+        const uint64_t key = s_host_assignment[port];
+        if (key && key <= 4) {
+            XINPUT_VIBRATION zero = {0};
+            XInputSetState((DWORD)(key - 1), &zero);
+        }
+#ifdef PS3RECOMP_SDL3
+        else if (key > 4) {
+            pad_sdl3_rumble((uint32_t)key, 0, 0);
+        }
+#endif
+    }
+    ReleaseSRWLockShared(&s_host_lock);
+#endif
+
+#if PAD_BACKEND_SDL2
+    for (int port = 0; port < PAD_MAX_HOST_PORTS; port++) {
+        if (s_sdl_controllers[port])
+            SDL_GameControllerRumble(s_sdl_controllers[port], 0, 0, 100);
+    }
+#endif
+}
+
 s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
 {
     if (!s_pad_initialized)
@@ -2294,11 +2340,11 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
         return CELL_PAD_ERROR_INVALID_PARAMETER;
 
     param = GUEST_PTR(param, CellPadActParam*);
+    const int rumble_enabled = pad_rumble_is_enabled();
+
 #if PAD_BACKEND_XINPUT
     AcquireSRWLockShared(&s_host_lock);
     const uint64_t key=port_no<4 ? s_host_assignment[port_no] : 0;
-    static int rumble_enabled=-1;
-    if (rumble_enabled<0) { const char* e=getenv("PAD_RUMBLE"); rumble_enabled=!(e && *e=='0'); }
     const u8 small=rumble_enabled ? param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL] : 0;
     const u8 large=rumble_enabled ? param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE] : 0;
 #ifdef PS3RECOMP_SDL3
@@ -2317,8 +2363,8 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
     if (port_no < PAD_MAX_HOST_PORTS && s_sdl_controllers[port_no]) {
         SDL_GameControllerRumble(
             s_sdl_controllers[port_no],
-            (Uint16)(param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE] * 257),
-            pad_host_small_motor(param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL]),
+            (Uint16)(rumble_enabled ? param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE] * 257 : 0),
+            rumble_enabled ? pad_host_small_motor(param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL]) : 0,
             100 /* duration ms */
         );
     }

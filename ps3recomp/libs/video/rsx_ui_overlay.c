@@ -563,6 +563,7 @@ static int gfx_init(ID3D12Device* dev, DXGI_FORMAT rtfmt)
 volatile int g_ui_fps_cap = -2;      /* -2 not set (launcher F7 behaviour), 0 off, 1 auto (v209), else fps -- infamous_clock_probe.h */
 volatile int g_ui_kbm_glyphs = -1;   /* -1 env, else KBM_GLYPHS: 1 auto, 0 PlayStation, 2 keyboard/mouse, 3 Xbox, 4 Nintendo, 5 Steam Deck -- rsx_d3d12_backend.c */
 volatile int g_ui_mouse_speed = 0;   /* 0 env, else px/s for a full stick -- cellPad.c */
+void cellPad_set_rumble_enabled(int enabled);
 volatile int g_set_vsync = -1;       /* -1 env, 0/1 -- rsx_d3d12_backend.c present_sync_interval */
 extern volatile int g_win_fullscreen;   /* rsx_d3d12_backend.c window proc (F11) */
 extern volatile int g_fs_cutscene_open; /* runtime/ppu/ppu_fs.cpp: story-cutscene movies open right now */
@@ -580,6 +581,7 @@ static MItem s_mi[] = {
     { "PERF_OVERLAY_SCALE", "Performance Overlay Size", 0, 11, { "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100" }, { "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%" } },
     { "KBM_GLYPHS",      "Button Prompts",     0, 6, { "1", "0", "2", "3", "4", "5" }, { "Automatic", "PlayStation", "Keyboard & Mouse", "Xbox", "Nintendo", "Steam Deck" } },
     { "PAD_MOUSE_SPEED", "Mouse Speed",        0, 5, { "900", "650", "450", "325", "225" }, { "1 (Slow)", "2", "3", "4", "5 (Fast)" } },
+    { "PAD_RUMBLE",      "Controller Vibration", 0, 2, { "1", "0" }, { "On", "Off" } },
     { "WINDOW_SIZE",     "Window Size",        0, 3, { "auto", "720p", "1080p" }, { "Match Game Resolution", "720p (1280 x 720)", "1080p (1920 x 1080)" } },
     { "RES_SCALE",       "Game Resolution",         1, 5, { "1", "1.5", "2", "2.5", "3" }, { "720p", "1080p", "1440p", "1800p", "2160p (4K)" } },
     { "SHADOWS",         "Shadows",            1, 2, { "1", "0" }, { "On", "Off" } },
@@ -634,6 +636,7 @@ static void menu_apply(int i, HWND hwnd, int initializing)
     else if (!strcmp(m->key, "UI_FPS_CAP")) g_ui_fps_cap = atoi(v);
     else if (!strcmp(m->key, "KBM_GLYPHS")) g_ui_kbm_glyphs = atoi(v);
     else if (!strcmp(m->key, "PAD_MOUSE_SPEED")) g_ui_mouse_speed = atoi(v);
+    else if (!strcmp(m->key, "PAD_RUMBLE")) cellPad_set_rumble_enabled(atoi(v) != 0);
     else if (!strcmp(m->key, "PERF_OVERLAY_SCALE")) s_perf_overlay_scale = (float)atoi(v) * 0.01f;
     else if (!strcmp(m->key, "WINDOW_SIZE") && hwnd && !initializing) {
         /* Startup already sized the window. Subsequent changes belong to its owner thread. */

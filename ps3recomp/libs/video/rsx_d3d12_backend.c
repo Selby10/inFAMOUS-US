@@ -4642,6 +4642,60 @@ static ID3D12PipelineState* vp_get_fp_pso_impl(int vs_idx, u32 fp_addr, u32 blen
     }
 
     s_perf_pso_calls++;
+    /* PR89 FPHASH DIAGNOSTIC: temporary, bounded list of unique fragment-program hashes. */
+    {
+        static struct {
+            u32 key;
+            int buffered;
+        } s_fphash_seen[256];
+        static u32 s_fphash_n = 0;
+        static int s_fphash_full_reported = 0;
+        static int s_fphash_target_reported = 0;
+
+        const u32 _diag_key = uhash;
+        const int _diag_buffered = fp_buffered ? 1 : 0;
+        int _diag_found = 0;
+
+        for (u32 _i = 0; _i < s_fphash_n; _i++) {
+            if (s_fphash_seen[_i].key == _diag_key &&
+                s_fphash_seen[_i].buffered == _diag_buffered) {
+                _diag_found = 1;
+                break;
+            }
+        }
+
+        if (!_diag_found) {
+            if (s_fphash_n < (u32)(sizeof s_fphash_seen / sizeof s_fphash_seen[0])) {
+                s_fphash_seen[s_fphash_n].key = _diag_key;
+                s_fphash_seen[s_fphash_n].buffered = _diag_buffered;
+                s_fphash_n++;
+
+                if (_diag_buffered) {
+                    fprintf(stderr,
+                        "[FPHASH] buffered fp=0x%08X code_h=0x%08X uhash=0x%08X constants=%u%c",
+                        fp_addr, _diag_key ^ 0xB0FFE7EDu, _diag_key,
+                        (unsigned)fp_kcount, 10);
+                } else {
+                    fprintf(stderr,
+                        "[FPHASH] literal fp=0x%08X full_hash=0x%08X%c",
+                        fp_addr, _diag_key, 10);
+                }
+            } else if (!s_fphash_full_reported) {
+                s_fphash_full_reported = 1;
+                fprintf(stderr,
+                    "[FPHASH] diagnostic limit reached (256 unique hashes)%c", 10);
+            }
+        }
+
+        if (_diag_buffered &&
+            (_diag_key ^ 0xB0FFE7EDu) == 0x29F3C342u &&
+            !s_fphash_target_reported) {
+            s_fphash_target_reported = 1;
+            fprintf(stderr,
+                "[FPHASH_TARGET] US depth-blur candidate found: fp=0x%08X code_h=0x%08X constants=%u%c",
+                fp_addr, _diag_key ^ 0xB0FFE7EDu, (unsigned)fp_kcount, 10);
+        }
+    }
     /* Hashed index over the full key (s_fpi: entry index + 1, 0 = empty). */
     static int s_kaddr_on = -1;
     if (s_kaddr_on < 0)
@@ -4769,6 +4823,87 @@ static ID3D12PipelineState* vp_get_fp_pso_impl(int vs_idx, u32 fp_addr, u32 blen
         n = rsx_fp_decompile_ex(fpu, 4096, fp_ctrl, fp_cube_units(cube_mask), hlsl, sizeof(hlsl));
     }
     if (n <= 0) { static int _e=0; if((_e < 16 && _e++ < 16)) printf("[FP] decompile fail (fp=0x%08X)\n", fp_addr); return NULL; }
+    /* PR89 DEPTH BLUR B-SPLINE UPSAMPLE:
+     * The EU game uses this fragment-program code hash for its distance blur.
+     * Only modify the matching buffered shader; all other programs are untouched.
+     * DEPTH_BLUR_SMOOTH=0 restores the original single-bilinear-tap sampling. */
+    if (fp_buffered && (uhash ^ 0xB0FFE7EDu) == 0x29F3C342u) {
+        static int smooth = -1;
+        if (smooth < 0) {
+            const char* e = getenv("DEPTH_BLUR_SMOOTH");
+            smooth = (e && *e == '0') ? 0 : 1;
+        }
+        if (smooth) {
+            static const char helpers[] =
+                "float4 rsx_dof_up(Texture2D t, SamplerState s, float2 uv) {\n"
+                "    float w, h; t.GetDimensions(w, h); float2 ts = float2(w, h);\n"
+                "    float2 p = uv * ts - 0.5, i = floor(p), f = p - i, f2 = f * f, f3 = f2 * f;\n"
+                "    float2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0, w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;\n"
+                "    float2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0, w3 = f3 / 6.0;\n"
+                "    float2 g0 = w0 + w1, g1 = w2 + w3;\n"
+                "    float2 c0 = (i - 0.5 + w1 / g0) / ts, c1 = (i + 1.5 + w3 / g1) / ts;\n"
+                "    return g0.y * (g0.x * t.Sample(s, float2(c0.x, c0.y)) + g1.x * t.Sample(s, float2(c1.x, c0.y)))\n"
+                "         + g1.y * (g0.x * t.Sample(s, float2(c0.x, c1.y)) + g1.x * t.Sample(s, float2(c1.x, c1.y)));\n"
+                "}\n";
+
+            char* mn = strstr(hlsl, "main(PSInput");
+            while (mn && mn > hlsl && mn[-1] != '\n') mn--;
+
+            const int has_t2 = strstr(hlsl, "rsx_tex2.Sample(rsx_samp[2], ") != NULL;
+            const int has_t3 = strstr(hlsl, "rsx_tex3.Sample(rsx_samp[3], ") != NULL;
+
+            if (mn && has_t2 && has_t3 &&
+                strlen(hlsl) + sizeof helpers < sizeof hlsl) {
+                const size_t at = (size_t)(mn - hlsl);
+                const size_t hl = sizeof helpers - 1;
+
+                memmove(hlsl + at + hl, hlsl + at, strlen(hlsl + at) + 1);
+                memcpy(hlsl + at, helpers, hl);
+
+                hlsl_replace_all(hlsl, sizeof hlsl,
+                    "rsx_tex2.Sample(rsx_samp[2], ",
+                    "rsx_dof_up(rsx_tex2, rsx_samp[2], ");
+
+                hlsl_replace_all(hlsl, sizeof hlsl,
+                    "rsx_tex3.Sample(rsx_samp[3], ",
+                    "rsx_dof_up(rsx_tex3, rsx_samp[3], ");
+
+                static int _n = 0;
+                if (_n < 4 && _n++ < 4)
+                    fprintf(stderr, "[DEPTHBLUR] fp=0x%X: B-spline upsample%c",
+                            fp_addr, 10);
+            } else {
+                static int _w = 0;
+                if (_w < 4 && _w++ < 4)
+                    fprintf(stderr, "[DEPTHBLUR] target shader found, but HLSL anchors unavailable; unchanged%c", 10);
+                /* PR89 DEPTH BLUR HLSL DUMP: capture the actual generated US shader. */
+                {
+                    static int _dumped = 0;
+                    if (_dumped < 4) {
+                        const int _dump_no = ++_dumped;
+                        const size_t _hlsl_len = strlen(hlsl);
+                        const int _room = _hlsl_len + sizeof helpers < sizeof hlsl;
+                        FILE* f;
+
+                        fprintf(stderr,
+                            "[DEPTHBLUR] HLSL check: fp=0x%X main=%d t2=%d t3=%d room=%d length=%u capacity=%u%c",
+                            fp_addr, mn != NULL, has_t2, has_t3, _room,
+                            (unsigned)_hlsl_len, (unsigned)sizeof hlsl, 10);
+
+                        f = fopen("depth_blur_target.hlsl", _dump_no == 1 ? "w" : "a");
+                        if (f) {
+                            fprintf(f, "\n/* HLSL capture %d: fp=0x%08X */\n%s\n",
+                                    _dump_no, fp_addr, hlsl);
+                            fclose(f);
+                            fprintf(stderr, "[DEPTHBLUR] wrote HLSL capture %d%c", _dump_no, 10);
+                        } else {
+                            fprintf(stderr, "[DEPTHBLUR] could not write HLSL capture%c", 10);
+                        }
+                    }
+                }
+            }
+        }
+    }
     /* FP_LIST=1: every program the title actually compiles, with its size. A
      * fragment program that hangs the GPU shows up here as an implausible
      * instruction count long before it shows up as a TDR. */
@@ -9542,6 +9677,17 @@ static void render_frame_exec(void)
       if (ph == -2) { const char* e = getenv("RF_EARLY_PHASE"); ph = (e && *e) ? (atoi(e) & 1) : -1;
                       if (ph >= 0) fprintf(stderr, "[RF_EARLY] v228 early order only on A/B phase parity %d (RF_EARLY_PHASE)%c", ph, 10); }
       if (ph >= 0 && (g_ab_phase & 1) != ph) s_rf_early_frame = 0; }
+    {
+        /* RF_EARLY safety: a frame-split exec has no Present, so fi can repeat. */
+        static u32 s_prev_fi = 0xFFFFFFFFu;
+        if (s_rf_early_frame && fi == s_prev_fi) {
+            s_rf_early_frame = 0;
+            static u32 n = 0;
+            if (n++ < 4)
+                fprintf(stderr, "[RF_EARLY] same back buffer as the previous exec (frame split / no Present): GPU wait first%c", 10);
+        }
+        s_prev_fi = fi;
+    }
     { static u32 half = 0;
       if (rf_early_on()) half ^= 1u;
       s_dsrv_base = DRAW_SRV_BASE + half * (u32)(MAX_DRAWS * RSX_D3D_TEX_UNITS);
