@@ -114,8 +114,9 @@ static void prep_screen(int done, int total)
     if (!s_d3d.hwnd) return;
     char t[128]; snprintf(t, sizeof t, "Preparing shaders: %d of %d", done, total);
     SetWindowTextA(s_d3d.hwnd, t);
-    HDC dc = GetDC(s_d3d.hwnd); if (!dc) return;      /* plain GDI: the swapchain has not presented yet */
-    RECT r; GetClientRect(s_d3d.hwnd, &r);
+    const HWND view = g_rsx_view_hwnd ? g_rsx_view_hwnd : s_d3d.hwnd;
+    HDC dc = GetDC(view); if (!dc) return;      /* plain GDI: the swapchain has not presented yet */
+    RECT r; GetClientRect(view, &r);
     const int w = r.right, h = r.bottom, bw = w / 2, bx = w / 4, by = h / 2, bh = h / 90 + 4;
     static HFONT fo = NULL; if (!fo) fo = CreateFontA(-(h / 28 + 8), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
     RECT txt = { 0, by - h / 8, w, by - h / 40 }, bar = { bx, by, bx + bw, by + bh }, fill = { bx, by, bx + (int)((long long)bw * done / (total ? total : 1)), by + bh };
@@ -124,7 +125,7 @@ static void prep_screen(int done, int total)
     FillRect(dc, &bar, (HBRUSH)GetStockObject(DKGRAY_BRUSH)); FillRect(dc, &fill, (HBRUSH)GetStockObject(WHITE_BRUSH));
     HGDIOBJ of = SelectObject(dc, fo); SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(230, 230, 230));
     DrawTextA(dc, t, -1, &txt, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-    SelectObject(dc, of); ReleaseDC(s_d3d.hwnd, dc);
+    SelectObject(dc, of); ReleaseDC(view, dc);
 }
 /* what a pixel program does not read does not belong to its line (dr_unit_mask): lines written before 2026-12-28 have it */
 static void prep_canon(PrepRec* r, u32 units)

@@ -1978,9 +1978,60 @@ static u32    s_lock_n  = 0;
  * Win32 window
  * -----------------------------------------------------------------------*/
 
+/* F2 to F9 are for testing: only with the setting "Test Keys" (rsx_ui_overlay.c), off for players. */
+int ps3_test_keys(void);
+static int test_key_down(int vk) { return ps3_test_keys() && s_d3d.hwnd && GetForegroundWindow() == s_d3d.hwnd && (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+/* Black bars: the picture has its own window (the "view") inside the game window, in the middle and as large as the
+ * picture's shape allows; the rest of the game window stays black. The swap chain belongs to the view: DXGI scales a
+ * picture to its whole window, and its mode that keeps the shape is refused for a swap chain made for a window.
+ * The view takes no input, mouse and keys go to the game window as before. KEEP_ASPECT=0 = stretched over the window. */
+extern volatile HWND g_rsx_view_hwnd;   /* rsx_ui_overlay.c: the mouse in the menus */
+#define WM_VIEW_LAYOUT (WM_APP + 0x51)  /* the picture's shape changed (rsx_gfxset.h) */
+static void view_layout(HWND hwnd)
+{
+    static int keep = -1;
+    if (keep < 0) { const char* e = getenv("KEEP_ASPECT"); keep = !(e && *e == '0'); }
+    const HWND v = g_rsx_view_hwnd; RECT r;
+    if (!v || !GetClientRect(hwnd, &r) || r.right <= 0 || r.bottom <= 0) return;   /* minimised: leave it */
+    const long long pw = BBW, ph = BBH; int w = r.right, h = r.bottom;
+    if (keep && pw > 0 && ph > 0) {
+        if ((long long)w * ph > (long long)h * pw) w = (int)((h * pw + ph / 2) / ph); else h = (int)((w * ph + pw / 2) / pw);
+        if (r.right - w <= 2) w = r.right;      /* 1366x768 and the like: no hairline */
+        if (r.bottom - h <= 2) h = r.bottom;
+    }
+    SetWindowPos(v, NULL, (r.right - w) / 2, (r.bottom - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    static int lw, lh, lc; if (lw != w || lh != h || lc != r.right) { lw = w; lh = h; lc = r.right;
+        fprintf(stderr, "[VIEW] window %ldx%ld, picture %dx%d at %ld,%ld%c", r.right, r.bottom, w, h, (r.right - w) / 2, (r.bottom - h) / 2, 10); }
+}
+/* Only where it can be needed: a picture of 16:9 on a screen of 16:9 keeps the swap chain on the game window itself, the shortest way
+ * to the screen and the one frame generation has always used. VIEW=1 / VIEW=0: always / never. */
+static int view_wanted(void)
+{
+    const char* e = getenv("VIEW"); if (e && *e) return *e != '0';
+    if ((e = getenv("KEEP_ASPECT")) && *e == '0') return 0;
+    if (getenv("PS3_WINDOW_SIZE")) return 1;
+    unsigned a = 0, b = 0; e = getenv("ASPECT_RATIO");
+    if (e && sscanf(e, "%u:%u", &a, &b) == 2 && a && b && a * 9u != b * 16u) return 1;
+    DEVMODEA dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;
+    if (!EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm) || !dm.dmPelsWidth || !dm.dmPelsHeight) return 0;
+    const double r = (double)dm.dmPelsWidth * 9.0 / ((double)dm.dmPelsHeight * 16.0);
+    return r < 0.995 || r > 1.005;
+}
+static LRESULT CALLBACK d3d12_viewproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+    if (msg == WM_ERASEBKGND) return 1;
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
 static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_SIZE:
+    case WM_VIEW_LAYOUT:
+        view_layout(hwnd);
+        break;
     case WM_SETCURSOR: {   /* v150: hide the pointer while cellPad's mouse-look owns it */
         extern volatile int g_pad_mouse_captured, g_pad_pointer_hidden;
         extern volatile int g_uiov_menu_open;   /* the settings menu draws its own (build_pointer) */
@@ -2030,7 +2081,7 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     fs = 1; g_win_fullscreen = 1;
                 }
             } else {
-                SetWindowLongA(hwnd, GWL_STYLE, style ? style : (WS_OVERLAPPEDWINDOW | WS_VISIBLE));
+                SetWindowLongA(hwnd, GWL_STYLE, style ? style : (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN));
                 SetWindowPlacement(hwnd, &wpl);
                 SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                              SWP_NOOWNERZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW);
@@ -2050,7 +2101,11 @@ static HWND create_window(u32 width, u32 height, const char* title)
     wc.lpfnWndProc = d3d12_wndproc;
     wc.hInstance = GetModuleHandle(NULL);
     wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);   /* the bars */
     wc.lpszClassName = "ps3recomp_d3d12";
+    RegisterClassExA(&wc);
+    wc.style = 0; wc.lpfnWndProc = d3d12_viewproc; wc.hbrBackground = NULL;
+    wc.lpszClassName = "ps3recomp_d3d12_view";
     RegisterClassExA(&wc);
 
     {   /* v154: a window larger than the screen's work area is shrunk (same aspect); DXGI scales the image */
@@ -2063,6 +2118,10 @@ static HWND create_window(u32 width, u32 height, const char* title)
             }
         }
     }
+    {   /* PS3_WINDOW_SIZE=WxH (tests): a game window of another shape than the picture, also larger than the screen */
+        const char* e = getenv("PS3_WINDOW_SIZE"); unsigned tw = 0, th = 0;
+        if (e && sscanf(e, "%ux%u", &tw, &th) == 2 && tw >= 320 && th >= 200 && tw <= 16384 && th <= 16384) { width = tw; height = th; }
+    }
     RECT wr = {0, 0, (LONG)width, (LONG)height};
     AdjustWindowRect(&wr, WS_OVERLAPPEDWINDOW, FALSE);
 
@@ -2073,13 +2132,19 @@ static HWND create_window(u32 width, u32 height, const char* title)
      * only captures the cursor while our window is in front) leaves the mouse alone. D3D12 presents to it as usual. */
     const char* hid = getenv("PS3_WINDOW_HIDDEN");
     const int hidden = hid && *hid && *hid != '0';
-    return CreateWindowExA(
+    const HWND hwnd = CreateWindowExA(
         hidden ? (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) : 0, "ps3recomp_d3d12",
         title ? title : "ps3recomp (D3D12)",
-        hidden ? WS_OVERLAPPEDWINDOW : (WS_OVERLAPPEDWINDOW | WS_VISIBLE),
+        (hidden ? WS_OVERLAPPEDWINDOW : (WS_OVERLAPPEDWINDOW | WS_VISIBLE)) | WS_CLIPCHILDREN,
         CW_USEDEFAULT, CW_USEDEFAULT,
         wr.right - wr.left, wr.bottom - wr.top,
         NULL, NULL, GetModuleHandle(NULL), NULL);
+    if (!hwnd) return NULL;
+    if (view_wanted()) g_rsx_view_hwnd = CreateWindowExA(WS_EX_NOPARENTNOTIFY, "ps3recomp_d3d12_view", "", WS_CHILD | WS_VISIBLE, 0, 0, (int)width, (int)height,
+                                      hwnd, NULL, GetModuleHandle(NULL), NULL);
+    if (!g_rsx_view_hwnd && view_wanted()) fprintf(stderr, "[VIEW] no picture window (%lu): the picture fills the game window%c", GetLastError(), 10);
+    view_layout(hwnd);
+    return hwnd;
 }
 
 /* ---------------------------------------------------------------------------
@@ -2233,7 +2298,7 @@ static int init_d3d12(u32 width, u32 height)
     IDXGISwapChain1* swap_chain1 = NULL;
     hr = factory->lpVtbl->CreateSwapChainForHwnd(
         factory, (IUnknown*)s_d3d.cmd_queue,
-        s_d3d.hwnd, &sc_desc, NULL, NULL, &swap_chain1);
+        g_rsx_view_hwnd ? g_rsx_view_hwnd : s_d3d.hwnd, &sc_desc, NULL, NULL, &swap_chain1);
     if (FAILED(hr)) {
         printf("[D3D12] ERROR: CreateSwapChainForHwnd failed (0x%08lX)\n", hr);
         factory->lpVtbl->Release(factory);

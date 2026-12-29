@@ -208,6 +208,8 @@ static volatile int s_tr_open = 0;              /* F10 trainer page (render thre
 static volatile ULONGLONG s_tr_close_ms = 0;
 static volatile int s_tr_need_clear = 0;
 int uiov_pad_owned(void) { return s_menu_open || s_tr_open || D.active; }   /* a page of the port is open (cellPad.c: its own mouse) */
+volatile HWND g_rsx_view_hwnd = NULL;           /* where the picture is inside the game window (rsx_d3d12_backend.c) */
+static HWND view_of(HWND hwnd) { const HWND v = g_rsx_view_hwnd; return v ? v : hwnd; }
 int uiov_pad_gate(void)
 {
     if (s_menu_open) return 1;                   /* v194: the settings menu owns the pad */
@@ -1009,7 +1011,7 @@ static void menu_change(int i, int d, HWND hwnd)
 static int mouse_virt(HWND hwnd, unsigned bbw, unsigned bbh, float* vx, float* vy)
 {
     POINT pt; RECT rc;
-    if (!hwnd || GetForegroundWindow() != hwnd || !GetCursorPos(&pt) || !ScreenToClient(hwnd, &pt) || !GetClientRect(hwnd, &rc) || rc.bottom <= 0) return 0;
+    if (!hwnd || GetForegroundWindow() != hwnd || !GetCursorPos(&pt) || !ScreenToClient(view_of(hwnd), &pt) || !GetClientRect(view_of(hwnd), &rc) || rc.bottom <= 0) return 0;
     if (pt.x < 0 || pt.y < 0 || pt.x >= rc.right || pt.y >= rc.bottom) return 0;
     *vx = pt.x * (UIOV_VW_H / (float)rc.bottom) * ((float)rc.bottom / rc.right) * ((float)bbw / bbh);
     *vy = pt.y * (UIOV_VW_H / (float)rc.bottom);
@@ -1887,7 +1889,7 @@ void uiov_render(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DES
         static int s_lbtn;
         int lb = (hwnd && GetForegroundWindow() == hwnd && (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) ? 1 : 0;
         POINT pt; RECT rc;
-        if (hwnd && s_nb && GetCursorPos(&pt) && ScreenToClient(hwnd, &pt) && GetClientRect(hwnd, &rc) && rc.bottom > 0) {
+        if (hwnd && s_nb && GetCursorPos(&pt) && ScreenToClient(view_of(hwnd), &pt) && GetClientRect(view_of(hwnd), &rc) && rc.bottom > 0) {
             float vx = pt.x * (UIOV_VW_H / (float)rc.bottom), vy = pt.y * (UIOV_VW_H / (float)rc.bottom);
             vx *= ((float)rc.bottom / rc.right) * ((float)bbw / bbh);   /* client aspect may differ from backbuffer */
             for (int i = 0; i < s_nb; i++)
