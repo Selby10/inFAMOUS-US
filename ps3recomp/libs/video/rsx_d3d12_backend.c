@@ -1029,8 +1029,10 @@ static u32   s_bbw = 0, s_bbh = 0;
  * the display buffer), BBW x BBH = the swap chain / window / overlay size (s_outw while upscaling, else the same). */
 static u32   s_outw = 0, s_outh = 0;
 /* ULTRAWIDE=1 (rsx_ultrawide.h): s_uw_k = shape of the picture / 16:9. Above 1 the targets are wider than the game's 1280x720
- * times RES_SCALE; the height alone follows RES_SCALE. RES_ON = the targets are not the game's size. */
+ * times RES_SCALE, below 1 they are higher. RES_ON = the targets are not the game's size. */
 static float s_uw_k = 1.0f;
+#define UW_KX (s_uw_k > 1.0f ? s_uw_k : 1.0f)
+#define UW_KY (s_uw_k < 1.0f ? 1.0f / s_uw_k : 1.0f)
 static u32 s_cvb_w = 0, s_cvb_h = 0; static float s_cvb_v[4];   /* CULLVP: what we last wrote over the game's block */
 #define RES_ON (s_bbw != s_d3d.width || s_bbh != s_d3d.height)
 static float s_out_scale = 1.0f;
@@ -4224,7 +4226,7 @@ static int vp_vs_build(const rsx_state* st, const u8* vuc, u32 vlen, u32 hash)
     s_d3d.vp_vs[slot].vs   = vb;
     { size_t _l = strlen(hlsl) + 1; s_d3d.vp_vs[slot].src = (char*)malloc(_l);
       if (s_d3d.vp_vs[slot].src) memcpy(s_d3d.vp_vs[slot].src, hlsl, _l); }
-    if (s_uw_k > 1.0f) {   /* rsx_ultrawide.h runs the program's position path itself */
+    if (s_uw_k != 1.0f) {   /* rsx_ultrawide.h runs the program's position path itself */
         extern u32 rsx_vp_program_size_instrs(const u8*, u32);
         const u32 nb = rsx_vp_program_size_instrs(vuc, vlen) * 16u;
         s_d3d.vp_vs[slot].ucode = nb ? (u8*)malloc(nb) : NULL;
@@ -13821,7 +13823,7 @@ static void render_frame_exec(void)
                             dvp.Width *= vs_x; dvp.Height *= vs_y;
                         }
                     } }
-                    if (s_uw_k > 1.0f && dr->rt_off == 0) uw_hud_viewport(dr, used_guest_vp, tw, th, &dvp, cur_rt >= 0 ? off_rt_rtv(cur_rt) : rtv_handle);
+                    if (s_uw_k != 1.0f && dr->rt_off == 0) uw_hud_viewport(dr, used_guest_vp, tw, th, &dvp, cur_rt >= 0 ? off_rt_rtv(cur_rt) : rtv_handle);
                     D3D12_RECT dsc = {(LONG)dvp.TopLeftX, (LONG)dvp.TopLeftY,
                                       (LONG)(dvp.TopLeftX + dvp.Width),
                                       (LONG)(dvp.TopLeftY + dvp.Height)};
@@ -14666,10 +14668,10 @@ skip_dump_consider: ;
         if (cj < 0) { const char* e = getenv("CULL_JITTER"); cj = !(e && *e == '0'); }
         float k_want = s_res_scale;
         if (cj && rsx_dlss_jitter_on()) { k_want = ceilf(s_res_scale - 0.01f) * 2.0f; if (k_want > 3.0f) k_want = 3.0f; if (k_want < s_res_scale) k_want = s_res_scale; }
-        if (vm_base && (k_want > 1.0f || s_uw_k > 1.0f || s_cvb_w)) {
-            /* the block is known as the game's own or as what we wrote last; the width also follows the picture's shape */
+        if (vm_base && (k_want > 1.0f || s_uw_k != 1.0f || s_cvb_w)) {
+            /* the block is known as the game's own or as what we wrote last; width and height also follow the picture's shape */
             uint8_t* b = vm_base + 0x008E40F8u;
-            const float ky = cv ? k_want : 1.0f, kx = cv ? k_want * s_uw_k : 1.0f;
+            const float ky = cv ? k_want * UW_KY : 1.0f, kx = cv ? k_want * UW_KX : 1.0f;
             u32 w = ((u32)b[0] << 24) | ((u32)b[1] << 16) | ((u32)b[2] << 8) | b[3];
             u32 h = ((u32)b[4] << 24) | ((u32)b[5] << 16) | ((u32)b[6] << 8) | b[7];
             float v[4]; for (int i = 0; i < 4; i++) { u32 x = ((u32)b[0x48 + 4*i] << 24) | ((u32)b[0x49 + 4*i] << 16) | ((u32)b[0x4A + 4*i] << 8) | b[0x4B + 4*i]; memcpy(&v[i], &x, 4); }

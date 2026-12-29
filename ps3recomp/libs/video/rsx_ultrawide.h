@@ -1,4 +1,5 @@
-/* rsx_ultrawide.h (part of rsx_d3d12_backend.c) -- a picture wider than 16:9 (ULTRAWIDE=1).
+/* rsx_ultrawide.h (part of rsx_d3d12_backend.c) -- a picture of another shape than 16:9 (ULTRAWIDE=1).
+ * Written for wide pictures; on a high one (16:10) "left / right" below are the top and the bottom.
  *
  * The placing of the HUD (uw_guest_index, uw_cl_anchor, uw_classify, uw_hud_viewport) and the position evaluator it uses
  * (rsx_vp_pos_slice_*, rsx_vp_decompiler.c) are boingusoalgo's work: inFAMOUSreborn-oalgo, pull request 24, from its
@@ -121,6 +122,16 @@ static void uw_classify(D3D12DrawRecord* dr, const rsx_state* st, int indexed, u
     if (ok) {
         if (fabsf(w0 - 1.0f) > 0.01f || fabsf(w1 - 1.0f) > 0.01f) cls = 3;
         else if (nx0 <= -0.9f && nx1 >= 0.9f && ny0 <= -0.9f && ny1 >= 0.9f) cls = 2;
+        else if (s_uw_k < 1.0f) {   /* a high picture: the same rules from top to bottom (y goes up in ndc) */
+            if (ny1 - ny0 >= 1.5f && ny0 <= -0.7f && ny1 >= 0.7f) cls = 2;
+            else if (ny1 > 1.01f) cls = 4;
+            else if (ny0 < -1.01f) cls = 5;
+            else {
+                float c = (1.0f - (ny0 + ny1) * 0.5f) * 0.5f;
+                if (dr->vp_h) c = ((float)dr->vp_y + c * (float)dr->vp_h) / gh;
+                dr->uw_an = an = c < 0.4f ? 1 : c > 0.6f ? 3 : 2;
+            }
+        }
         /* Screen-edge overlays (directional hit / low-health blood): the game draws them as strips that hug one
          * edge of the 16:9 screen and bleed past it. A strip spanning most of the width (top / bottom) is drawn over
          * the whole output width; one that bleeds off the left or right edge is attached to that screen edge. */
@@ -202,7 +213,7 @@ static void uw_classify(D3D12DrawRecord* dr, const rsx_state* st, int indexed, u
 static void uw_record_classify(D3D12DrawRecord* dr, const rsx_state* st, int indexed, u32 first, u32 count)
 {
     dr->uw_stamp = 0; dr->uw_cls = 0; dr->uw_cx = 0; dr->uw_an = 0;
-    if (!(s_uw_k > 1.0f) || dr->rt_off != 0 || !st || !count) return;
+    if (s_uw_k == 1.0f || dr->rt_off != 0 || !st || !count) return;
     AcquireSRWLockExclusive(&s_uw_lk);
     uw_classify(dr, st, indexed, first, count);
     ReleaseSRWLockExclusive(&s_uw_lk);
@@ -215,21 +226,26 @@ static void uw_hud_viewport(const D3D12DrawRecord* dr, int used_guest_vp, float 
      * every mode, with black at its sides (whatever was there before must not show). */
     if (!dr->blend && dr->vertex_count <= 6 && dr->tex_rt[0] < 0 && dr->tex[0].w >= 640 && dr->tex[0].w * 9u == dr->tex[0].h * 16u &&
         (dr->uw_stamp != s_rf_frame_no || dr->uw_cls == 2) && dvp->Width >= tw - 1.0f && dvp->Height >= th - 1.0f) {
-        const float w = (float)s_d3d.width * th / (float)s_d3d.height, x = (tw - w) * 0.5f;
+        const float s = tw / (float)s_d3d.width < th / (float)s_d3d.height ? tw / (float)s_d3d.width : th / (float)s_d3d.height;
+        const float w = (float)s_d3d.width * s, h = (float)s_d3d.height * s, x = (tw - w) * 0.5f, y = (th - h) * 0.5f;
         const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-        const D3D12_RECT side[2] = { { 0, 0, (LONG)x + 1, (LONG)th }, { (LONG)(x + w), 0, (LONG)tw, (LONG)th } };
+        const D3D12_RECT side[2] = { { 0, 0, s_uw_k > 1.0f ? (LONG)x + 1 : (LONG)tw, s_uw_k > 1.0f ? (LONG)th : (LONG)y + 1 },
+                                     { s_uw_k > 1.0f ? (LONG)(x + w) : 0, s_uw_k > 1.0f ? 0 : (LONG)(y + h), (LONG)tw, (LONG)th } };
         s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, rtv, black, 2, side);
-        dvp->TopLeftX = x; dvp->TopLeftY = 0.0f; dvp->Width = w; dvp->Height = th;
+        dvp->TopLeftX = x; dvp->TopLeftY = y; dvp->Width = w; dvp->Height = h;
         static int said = 0; if (!said) { said = 1; fprintf(stderr, "[UWHUD] movie %ux%u: 16:9 in the middle%c", dr->tex[0].w, dr->tex[0].h, 10); }
         return;
     }
     if (!mode) return;
-    if (mode == 2) {   /* the paused game's pages (powers, map) are one picture: their pieces stay together */
-        extern int (*volatile g_uiov_paused_fn)(void);
-        static u32 pf = ~0u; static int paused = 0;
-        if (pf != s_rf_frame_no) { pf = s_rf_frame_no; paused = g_uiov_paused_fn ? g_uiov_paused_fn() : 0; }
-        if (paused) mode = 1;
+    /* the paused game's pages (powers, map) are one picture: their pieces stay together. The pause is only noticed after 0.3 s,
+     * the pause menu itself when it is built. */
+    static u32 pf = ~0u; static int paused = 0;
+    if (pf != s_rf_frame_no) {
+        extern int (*volatile g_uiov_paused_fn)(void); extern volatile unsigned long long g_pause_menu_built_ms;
+        const unsigned long long t = g_pause_menu_built_ms;
+        pf = s_rf_frame_no; paused = (g_uiov_paused_fn && g_uiov_paused_fn()) || (t && GetTickCount64() - t < 400u);
     }
+    if (paused) mode = 1;
     static int fs = -1;
     if (fs < 0) { const char* e = getenv("UW_HUD_FS"); fs = (e && *e == '0') ? 0 : 1; }
     const int known = dr->uw_stamp == s_rf_frame_no;
@@ -247,21 +263,28 @@ static void uw_hud_viewport(const D3D12DrawRecord* dr, int used_guest_vp, float 
                   dr->vertex_count, dr->index_count, dr->blend, used_guest_vp ? "guest" : "full", dr->vp_x, dr->vp_y, dr->vp_w, dr->vp_h,
                   dr->tex[0].raw, dr->tex_rt[0], known ? dr->uw_cls : -1, (known && dr->uw_cx) ? (dr->uw_cx - 1) / 65534.0f : -1.0f,
                   wide == 1 ? "WIDE (scene)" : wide == 2 ? "WIDE (covers screen)" : wide == 3 ? "WIDE (world)" : "pillarbox", 10); } }
-    if (wide) return;
-    const float k = th / (float)s_d3d.height, bw = (float)s_d3d.width * k;
-    float off = (tw - bw) * 0.5f;
+    const int page = paused && s_uw_k < 1.0f;   /* on a high picture a page's paper would grow away from its text: 16:9, black above and below */
+    if (wide && !(page && wide == 2)) return;
+    const int high = s_uw_k < 1.0f;   /* the room is above and below */
+    const float k = high ? tw / (float)s_d3d.width : th / (float)s_d3d.height, room = high ? th - (float)s_d3d.height * k : tw - (float)s_d3d.width * k;
+    float off = room * 0.5f;
     float gx = 0.0f, gy = 0.0f, gw = (float)s_d3d.width, gh = (float)s_d3d.height;
     if (used_guest_vp) { gx = (float)dr->vp_x; gy = (float)dr->vp_y; gw = (float)dr->vp_w; gh = (float)dr->vp_h; }
-    if (fs && known && dr->uw_cls == 4) off = 0.0f;              /* bleeds off the left edge */
-    else if (fs && known && dr->uw_cls == 5) off = tw - bw;      /* ... the right edge */
+    if (page) {
+        const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+        const D3D12_RECT side[2] = { { 0, 0, (LONG)tw, (LONG)off }, { 0, (LONG)(th - off), (LONG)tw, (LONG)th } };
+        s_d3d.cmd_list->lpVtbl->ClearRenderTargetView(s_d3d.cmd_list, rtv, black, 2, side);
+    }
+    else if (fs && known && dr->uw_cls == 4) off = 0.0f;              /* bleeds off the left edge */
+    else if (fs && known && dr->uw_cls == 5) off = room;      /* ... the right edge */
     else if (mode == 2 && known && dr->uw_an) {   /* Screen Edges: by the margins of its box to the two edges */
-        if (dr->uw_an == 1) off = 0.0f; else if (dr->uw_an == 3) off = tw - bw;
+        if (dr->uw_an == 1) off = 0.0f; else if (dr->uw_an == 3) off = room;
     }
     else if (mode == 2 && known && dr->uw_cx) {   /* ... or alone, by which part of the 16:9 screen it sits in */
         const float cx = gx + ((float)(dr->uw_cx - 1) / 65534.0f) * gw;
         if (cx < 0.4f * (float)s_d3d.width) off = 0.0f;
-        else if (cx > 0.6f * (float)s_d3d.width) off = tw - bw;
+        else if (cx > 0.6f * (float)s_d3d.width) off = room;
     }
-    dvp->TopLeftX = off + gx * k; dvp->TopLeftY = gy * k;
+    dvp->TopLeftX = (high ? 0.0f : off) + gx * k; dvp->TopLeftY = (high ? off : 0.0f) + gy * k;
     dvp->Width = gw * k;          dvp->Height = gh * k;
 }

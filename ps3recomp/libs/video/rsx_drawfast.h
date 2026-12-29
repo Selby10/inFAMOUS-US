@@ -143,7 +143,7 @@ static int wf_build(BackendCtx* bc, WfCtx* W, const rsx_state* st)
     if (W->vsi < 0 || W->vsi >= s_d3d.vp_vs_n) return 0;
     dr->blend = st->blend_enable; dr->blend_key = rsx_blend_key(st, dr->blend); if (dr->mrtk & (1u << 20)) dr->blend_key = rsx_blend_key(st, 1);
     dr->rt_off = current_rt_off(&dr->rt_w, &dr->rt_h, dr->rt_mrt); rec_zeta(dr);
-    if (s_uw_k > 1.0f && !dr->rt_off) return 0;   /* rsx_ultrawide.h looks at each of these */
+    if (s_uw_k != 1.0f && !dr->rt_off) return 0;   /* rsx_ultrawide.h looks at each of these */
     dr->rt_fmt = st->surface_format;
     dr->vp_x = st->viewport_x; dr->vp_y = st->viewport_y; dr->vp_w = st->viewport_w; dr->vp_h = st->viewport_h;
     dr->fade_z = 1.0f;

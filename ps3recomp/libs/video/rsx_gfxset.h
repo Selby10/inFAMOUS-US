@@ -38,8 +38,8 @@ static volatile u32 s_gs_nbuf = 3;           /* BACK_BUFFERS asked for; s_nbuf =
 static volatile int s_gs_fg = 0;             /* FSR_FG asked for */
 static float s_gs_rs = 0.0f;
 
-/* ULTRAWIDE=1: the picture takes the shape of the screen when that is wider than 16:9, up to 32:9 (wider: black bars at the
- * sides). Read once at the start: the camera and the vertex programs count on it. UW_ASPECT=WxH: another shape (tests). */
+/* ULTRAWIDE=1: the picture takes the shape of the screen, from 5:4 (more above and below) to 32:9 (more at the sides); black
+ * bars beyond. Read once at the start: the camera and the vertex programs count on it. UW_ASPECT=WxH: another shape (tests). */
 extern float g_rsx_uw_k;   /* cellVideoOut.c: s_uw_k for the game's camera */
 static void uw_shape_init(void)
 {
@@ -51,16 +51,16 @@ static void uw_shape_init(void)
     }
     if (!w || !h) return;
     float k = (float)w * 9.0f / ((float)h * 16.0f);
-    if (k < 1.01f) k = 1.0f; if (k > 2.0f) k = 2.0f;
+    if (k > 0.99f && k < 1.01f) k = 1.0f; if (k < 0.7f) k = 0.7f; if (k > 2.0f) k = 2.0f;
     s_uw_k = g_rsx_uw_k = k;
     fprintf(stderr, "[RES] ULTRAWIDE: screen %ux%u, picture %.4f : 1 (16:9 x %.4f)%c", w, h, 16.0 / 9.0 * k, k, 10);
 }
 static void res_dims(float sc, u32* w, u32* h)
 {
     const u32 gw = s_d3d.width, gh = s_d3d.height;
-    *w = ((u32)((float)gw * sc * s_uw_k + 0.5f) + 1u) & ~1u;
-    *h = ((u32)((float)gh * sc + 0.5f) + 1u) & ~1u;
-    if (sc <= 1.0f) { *h = gh; if (s_uw_k <= 1.0f) *w = gw; }
+    *w = ((u32)((float)gw * sc * UW_KX + 0.5f) + 1u) & ~1u;
+    *h = ((u32)((float)gh * sc * UW_KY + 0.5f) + 1u) & ~1u;
+    if (sc <= 1.0f) { if (s_uw_k >= 1.0f) *h = gh; if (s_uw_k <= 1.0f) *w = gw; }
 }
 
 /* The render and output size for a RES_SCALE, with the upscaler's share of it. */
