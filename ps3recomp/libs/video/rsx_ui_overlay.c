@@ -884,6 +884,7 @@ static void menu_apply(int i, HWND hwnd)
     }
     else if (!strcmp(m->key, "PRESENT_VSYNC")) g_set_vsync = atoi(v);
     else if (!strcmp(m->key, "UI_FPS_CAP")) g_ui_fps_cap = atoi(v);
+    else if (!strcmp(m->key, "UW_HUD")) g_ui_uw_hud = atoi(v);
     else if (!strcmp(m->key, "LOW_LATENCY")) g_set_reflex = atoi(v) > 0 ? atoi(v) + 3 : 0;   /* 4 ours, 5 + Reflex, 6 + boost */
     else if (!strcmp(m->key, "CUTSCENE_SKIP")) g_ui_comic_skip = atoi(v);
     else if (!strcmp(m->key, "KBM_GLYPHS")) g_ui_kbm_glyphs = atoi(v);

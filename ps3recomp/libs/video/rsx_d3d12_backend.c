@@ -297,6 +297,11 @@ typedef struct {
     float fade_z;   /* v252 FADE: rsx_fade.x for this draw (1 = none; 2+f detail, 3+f stand-in) */
     u32 sd_first, sd_n, sd_stamp;   /* rsx_statdraw.h: this record is sd_n draws of a shadow list (valid when sd_stamp == the frame) */
     u32 pd_n, pd_first, pd_base, pd_stamp;   /* rsx_picdraw.h: indices and vertices lie in GPU memory for good (valid when pd_stamp == the frame) */
+    /* rsx_ultrawide.h: where this display-buffer draw lands on screen, worked out at record time (uw_record_classify).
+     * Valid only when uw_stamp == s_frame_no. uw_cls: 0 unknown, 1 HUD element, 2 covers the screen, 3 in the world
+     * (perspective), 4 / 5 bleeds off the left / right screen edge. uw_cx: 0 unknown, else 1 + centre x as a 0..65534 fraction of the draw's viewport.
+     * uw_an: Screen Edges anchor (0 none: by its centre, 1 left, 2 centre, 3 right), see uw_cl_anchor. */
+    u32 uw_stamp; u16 uw_cx; u8 uw_cls; u8 uw_an;
 } D3D12DrawRecord;
 static int fade_on(void);   /* v252 FADE (defined at vp_record_fp) */
 
@@ -473,6 +478,13 @@ typedef struct {
     u32 cuse[16];           /* v46 VCB_PARTIAL: constants this VS reads (bit per vp_c[i]) */
     int cvalid, crel;       /* mask computed / VS indexes constants relatively (copy all) */
     int sd;                 /* rsx_statdraw.h: reads constants 256..259 per instance */
+    /* rsx_ultrawide.h */
+    u8* ucode; u32 ucode_n; /* copy of the program (CPU position evaluation for the ultrawide HUD) */
+    struct rsx_vp_pos_slice* sl; int sl_state;   /* its position path (0 not built, 1 usable, -1 not modelled) */
+    u16 uw_w3; u8 uw_mix;   /* display-buffer draws it placed in the world (perspective) in a row / it also draws HUD */
+    /* Screen Edges, row-of-nodes programs (uw_record_classify): this frame's HUD pieces of the program (union box, widest
+     * piece, count) and the anchor they gave last frame (0 = none: each piece alone) */
+    u32 uw_row_fr; float uw_row_x0, uw_row_x1, uw_row_y0, uw_row_y1, uw_row_maxw; u16 uw_row_n; u8 uw_row_an; float uw_row_ay0, uw_row_ay1;   /* ay: the band (ndc y) of the row that gave uw_row_an */
 } VPVSEntry;
 /* 2026-10-04: 16 -> 256. inFamous in-world uses far more than 16 VPs; eviction
  * memmoves every slot down, which invalidates EVERY FP PSO keyed on a shifted
@@ -1016,6 +1028,11 @@ static u32   s_bbw = 0, s_bbh = 0;
 /* DLSS upscaling renders below the output size: RBW x RBH = the internal render size (s_bbw: render targets, depth,
  * the display buffer), BBW x BBH = the swap chain / window / overlay size (s_outw while upscaling, else the same). */
 static u32   s_outw = 0, s_outh = 0;
+/* ULTRAWIDE=1 (rsx_ultrawide.h): s_uw_k = shape of the picture / 16:9. Above 1 the targets are wider than the game's 1280x720
+ * times RES_SCALE; the height alone follows RES_SCALE. RES_ON = the targets are not the game's size. */
+static float s_uw_k = 1.0f;
+static u32 s_cvb_w = 0, s_cvb_h = 0; static float s_cvb_v[4];   /* CULLVP: what we last wrote over the game's block */
+#define RES_ON (s_bbw != s_d3d.width || s_bbh != s_d3d.height)
 static float s_out_scale = 1.0f;
 #define RBW (s_bbw ? s_bbw : s_d3d.width)
 #define RBH (s_bbh ? s_bbh : s_d3d.height)
@@ -4198,7 +4215,7 @@ static int vp_vs_build(const rsx_state* st, const u8* vuc, u32 vlen, u32 hash)
         static int rr = 0;
         slot = rr; rr = (rr + 1) % VP_VS_CACHE;
         if (s_d3d.vp_vs[slot].vs) s_d3d.vp_vs[slot].vs->lpVtbl->Release(s_d3d.vp_vs[slot].vs);
-        free(s_d3d.vp_vs[slot].src);
+        free(s_d3d.vp_vs[slot].src); free(s_d3d.vp_vs[slot].ucode); free(s_d3d.vp_vs[slot].sl);
         memset(&s_d3d.vp_vs[slot], 0, sizeof(VPVSEntry));
         { static int _w = 0; if ((_w < 4 && _w++ < 4))
             fprintf(stderr, "[VSCACHE] full (%d vertex programs) -- replacing slot %d%c", VP_VS_CACHE, slot, 10); }
@@ -4207,6 +4224,11 @@ static int vp_vs_build(const rsx_state* st, const u8* vuc, u32 vlen, u32 hash)
     s_d3d.vp_vs[slot].vs   = vb;
     { size_t _l = strlen(hlsl) + 1; s_d3d.vp_vs[slot].src = (char*)malloc(_l);
       if (s_d3d.vp_vs[slot].src) memcpy(s_d3d.vp_vs[slot].src, hlsl, _l); }
+    if (s_uw_k > 1.0f) {   /* rsx_ultrawide.h runs the program's position path itself */
+        extern u32 rsx_vp_program_size_instrs(const u8*, u32);
+        const u32 nb = rsx_vp_program_size_instrs(vuc, vlen) * 16u;
+        s_d3d.vp_vs[slot].ucode = nb ? (u8*)malloc(nb) : NULL;
+        if (s_d3d.vp_vs[slot].ucode) { memcpy(s_d3d.vp_vs[slot].ucode, vuc, nb); s_d3d.vp_vs[slot].ucode_n = nb; } }
     {   /* v46: which constants does this VS read? */
         VPVSEntry* ve = &s_d3d.vp_vs[slot];
         memset(ve->cuse, 0, sizeof ve->cuse); ve->crel = 0; ve->cvalid = 1;
@@ -9015,7 +9037,7 @@ static void vp_record_fp(u32 slot, const D3D12DrawRecord* dr, u32 vcount)
         }
         {   /* v154 rsx_wscale (b1[70]): fragment WPOS -> guest pixels on a RES_SCALE target */
             float wx = 1.0f, wy = 1.0f;
-            if (dr && s_res_scale > 1.0f) {
+            if (dr && RES_ON) {
                 u32 gw0 = dr->rt_off ? dr->rt_w : s_d3d.width, gh0 = dr->rt_off ? dr->rt_h : s_d3d.height;
                 if (!gw0 || !gh0) { gw0 = s_d3d.width; gh0 = s_d3d.height; }
                 u32 pw = gw0, ph = gh0; particle_size(&pw, &ph);
@@ -13799,6 +13821,7 @@ static void render_frame_exec(void)
                             dvp.Width *= vs_x; dvp.Height *= vs_y;
                         }
                     } }
+                    if (s_uw_k > 1.0f && dr->rt_off == 0) uw_hud_viewport(dr, used_guest_vp, tw, th, &dvp, cur_rt >= 0 ? off_rt_rtv(cur_rt) : rtv_handle);
                     D3D12_RECT dsc = {(LONG)dvp.TopLeftX, (LONG)dvp.TopLeftY,
                                       (LONG)(dvp.TopLeftX + dvp.Width),
                                       (LONG)(dvp.TopLeftY + dvp.Height)};
@@ -14639,28 +14662,27 @@ skip_dump_consider: ;
         /* DLSS / DLAA move the picture by parts of a pixel every frame, so a triangle between two pixel centres of the resting
          * picture does cover one of the moved one: with the plain grid distant people lost a different half of their triangles
          * each frame and came out see-through (2026-12-26). A finer grid while the picture is moved; CULL_JITTER=0 = as before. */
-        static int cj = -1; static float k_set = 1.0f;
+        static int cj = -1;
         if (cj < 0) { const char* e = getenv("CULL_JITTER"); cj = !(e && *e == '0'); }
         float k_want = s_res_scale;
         if (cj && rsx_dlss_jitter_on()) { k_want = ceilf(s_res_scale - 0.01f) * 2.0f; if (k_want > 3.0f) k_want = 3.0f; if (k_want < s_res_scale) k_want = s_res_scale; }
-        if (vm_base && (k_want > 1.0f || k_set > 1.0f)) {
+        if (vm_base && (k_want > 1.0f || s_uw_k > 1.0f || s_cvb_w)) {
+            /* the block is known as the game's own or as what we wrote last; the width also follows the picture's shape */
             uint8_t* b = vm_base + 0x008E40F8u;
-            const float k = cv ? k_want : 1.0f;
-            const u32 w1 = 1280u, h1 = 720u;
+            const float ky = cv ? k_want : 1.0f, kx = cv ? k_want * s_uw_k : 1.0f;
             u32 w = ((u32)b[0] << 24) | ((u32)b[1] << 16) | ((u32)b[2] << 8) | b[3];
             u32 h = ((u32)b[4] << 24) | ((u32)b[5] << 16) | ((u32)b[6] << 8) | b[7];
             float v[4]; for (int i = 0; i < 4; i++) { u32 x = ((u32)b[0x48 + 4*i] << 24) | ((u32)b[0x49 + 4*i] << 16) | ((u32)b[0x4A + 4*i] << 8) | b[0x4B + 4*i]; memcpy(&v[i], &x, 4); }
-            /* recognise the block in either scale: w/h = 1280x720 * s, offX = scaleX = w/2, scaleY = -h/2, offY = h/2 */
-            const float s0 = (float)w / (float)w1;
-            const int ours = (w * h1 == h * w1) && (s0 == 1.0f || s0 == s_res_scale || s0 == k_set) &&
-                             v[0] == 640.0f * s0 && v[1] == 640.0f * s0 && v[2] == -360.0f * s0 && v[3] == 360.0f * s0;
-            if (ours && s0 != k) {
-                const u32 nw = (u32)(w1 * k), nh = (u32)(h1 * k); k_set = k;
-                const float nv[4] = { 640.0f * k, 640.0f * k, -360.0f * k, 360.0f * k };
+            const int game = w == 1280u && h == 720u && v[0] == 640.0f && v[1] == 640.0f && v[2] == -360.0f && v[3] == 360.0f;
+            const int mine = s_cvb_w && w == s_cvb_w && h == s_cvb_h && !memcmp(v, s_cvb_v, sizeof v);
+            const u32 nw = (u32)(1280.0f * kx + 0.5f), nh = (u32)(720.0f * ky + 0.5f);
+            const float nv[4] = { 640.0f * kx, 640.0f * kx, -360.0f * ky, 360.0f * ky };
+            if ((game || mine) && (w != nw || h != nh)) {
                 b[0] = nw >> 24; b[1] = nw >> 16; b[2] = nw >> 8; b[3] = nw; b[4] = nh >> 24; b[5] = nh >> 16; b[6] = nh >> 8; b[7] = nh;
                 for (int i = 0; i < 4; i++) { u32 x; memcpy(&x, &nv[i], 4); b[0x48+4*i] = x >> 24; b[0x49+4*i] = x >> 16; b[0x4A+4*i] = x >> 8; b[0x4B+4*i] = x; }
+                s_cvb_w = nw; s_cvb_h = nh; memcpy(s_cvb_v, nv, sizeof s_cvb_v);
                 if (logged < 12) { logged++; fprintf(stderr, "[CULLVP] viewport block 0x008E40F8: %ux%u -> %ux%u%c", w, h, nw, nh, 10); }
-            } else if (!ours && logged < 12 && logged >= 0) { logged = -1;
+            } else if (!game && !mine && logged < 12 && logged >= 0) { logged = -1;
                 fprintf(stderr, "[CULLVP] block at 0x008E40F8 not recognised (w=%u h=%u %g %g %g %g) -- left alone%c", w, h, v[0], v[1], v[2], v[3], 10); }
         } }
       { static int f5x_was = 0;  /* v231: F5 toggles the LOD_CLASS_SCALE draw distance live */
@@ -17308,6 +17330,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
                 } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
                 dr->cb_slot = DCNT; dr->vcb_slot = dr->cb_slot; dr->fcb_slot = dr->cb_slot;
                 vp_record_and_samp(DCNT, dr->vs_idx, dr);   /* v250: + sampler table (FP_ASYNC: on the FP worker) */
+                uw_record_classify(dr, BC->current_rsx_state, 0, first, count);
 
                 DCNT++;
             }
@@ -17439,6 +17462,7 @@ static void d3d12_draw_arrays(void* ud, u32 primitive, u32 first, u32 count)
             } else { dr->vp_x = dr->vp_y = dr->vp_w = dr->vp_h = 0; }
             dr->cb_slot = DCNT; dr->vcb_slot = dr->cb_slot; dr->fcb_slot = dr->cb_slot;
                 vp_record_and_samp(DCNT, dr->vs_idx, dr);   /* v250: + sampler table (FP_ASYNC: on the FP worker) */
+                uw_record_classify(dr, BC->current_rsx_state, 0, first, count);
 
             DCNT++;
             /* Anchor for merging the next DRAW_ARRAYS batch of this stream. */
@@ -19325,6 +19349,7 @@ static void d3d12_draw_indexed_one(void* ud, u32 primitive, u32 first, u32 count
         if (ib_mode) { dr->ib_off = ib_rec; dr->index_count = ib_n; dr->ib_stamp = s_frame_no; }
         else dr->ib_stamp = 0;
                 vp_record_and_samp(DCNT, dr->vs_idx, dr);   /* v250: + sampler table (FP_ASYNC: on the FP worker) */
+                uw_record_classify(dr, BC->current_rsx_state, 1, first, count);
 
         DCNT++;
         /* Anchor for merging the next batch of this indexed stream. */
@@ -20002,6 +20027,7 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
     s_d3d.height = height;
     {   /* v154 RES_SCALE */
         const char* e = getenv("RES_SCALE");
+        uw_shape_init();
         res_sizes(e ? (float)atof(e) : 1.0f);
     }
     gfxset_boot();

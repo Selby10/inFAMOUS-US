@@ -200,6 +200,22 @@ const DISPLAY: &[Row] = &[
         fallback: 0,
     },
     Row {
+        key: "ULTRAWIDE",
+        label: "Ultrawide Picture",
+        hint: "For screens wider than 16:9: fills the screen and shows more at the sides.",
+        vals: &["0", "1"],
+        names: &["Off (black bars)", "On"],
+        fallback: 0,
+    },
+    Row {
+        key: "UW_HUD",
+        label: "Ultrawide HUD",
+        hint: "Where health, map and texts go when Ultrawide Picture is on.",
+        vals: &["1", "2", "0"],
+        names: &["Centered", "Screen Edges", "Stretched"],
+        fallback: 0,
+    },
+    Row {
         key: "PRESENT_VSYNC",
         label: "V-Sync",
         hint: "Synchronise frames with the monitor's refresh rate.",

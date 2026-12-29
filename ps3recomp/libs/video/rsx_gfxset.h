@@ -38,6 +38,31 @@ static volatile u32 s_gs_nbuf = 3;           /* BACK_BUFFERS asked for; s_nbuf =
 static volatile int s_gs_fg = 0;             /* FSR_FG asked for */
 static float s_gs_rs = 0.0f;
 
+/* ULTRAWIDE=1: the picture takes the shape of the screen when that is wider than 16:9, up to 32:9 (wider: black bars at the
+ * sides). Read once at the start: the camera and the vertex programs count on it. UW_ASPECT=WxH: another shape (tests). */
+extern float g_rsx_uw_k;   /* cellVideoOut.c: s_uw_k for the game's camera */
+static void uw_shape_init(void)
+{
+    const char* e = getenv("ULTRAWIDE"); if (!e || *e != '1') return;
+    unsigned w = 0, h = 0; const char* a = getenv("UW_ASPECT");
+    if (!a || sscanf(a, "%ux%u", &w, &h) != 2) {
+        DEVMODEA dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;   /* the screen the window opens on, in its own pixels */
+        if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm)) { w = dm.dmPelsWidth; h = dm.dmPelsHeight; }
+    }
+    if (!w || !h) return;
+    float k = (float)w * 9.0f / ((float)h * 16.0f);
+    if (k < 1.01f) k = 1.0f; if (k > 2.0f) k = 2.0f;
+    s_uw_k = g_rsx_uw_k = k;
+    fprintf(stderr, "[RES] ULTRAWIDE: screen %ux%u, picture %.4f : 1 (16:9 x %.4f)%c", w, h, 16.0 / 9.0 * k, k, 10);
+}
+static void res_dims(float sc, u32* w, u32* h)
+{
+    const u32 gw = s_d3d.width, gh = s_d3d.height;
+    *w = ((u32)((float)gw * sc * s_uw_k + 0.5f) + 1u) & ~1u;
+    *h = ((u32)((float)gh * sc + 0.5f) + 1u) & ~1u;
+    if (sc <= 1.0f) { *h = gh; if (s_uw_k <= 1.0f) *w = gw; }
+}
+
 /* The render and output size for a RES_SCALE, with the upscaler's share of it. */
 static void res_sizes(float sc)
 {
@@ -47,9 +72,7 @@ static void res_sizes(float sc)
     { const char* e = getenv("MAP_RES"); s_map_res = !(e && *e == '0'); }
     s_outw = s_outh = 0; s_out_scale = 1.0f;
     s_res_scale = sc;
-    s_bbw = ((u32)((float)width * sc + 0.5f) + 1u) & ~1u;
-    s_bbh = ((u32)((float)height * sc + 0.5f) + 1u) & ~1u;
-    if (sc <= 1.0f) { s_bbw = width; s_bbh = height; }
+    res_dims(sc, &s_bbw, &s_bbh);
     fprintf(stderr, "[RES] v154 internal resolution %ux%u (RES_SCALE %.2f, guest %ux%u)%c", s_bbw, s_bbh, sc, width, height, 10);
 #ifdef PS3RECOMP_DLSS
     {   /* DLSS upscaling (DLSS_MODE quality / balanced / performance): the game renders at the mode's share of that
@@ -59,9 +82,7 @@ static void res_sizes(float sc)
         if (rs < sc - 0.001f) {
             s_outw = s_bbw; s_outh = s_bbh; s_out_scale = sc;
             s_res_scale = rs;
-            s_bbw = ((u32)((float)width * rs + 0.5f) + 1u) & ~1u;
-            s_bbh = ((u32)((float)height * rs + 0.5f) + 1u) & ~1u;
-            if (rs <= 1.0f) { s_bbw = width; s_bbh = height; }
+            res_dims(rs, &s_bbw, &s_bbh);
             fprintf(stderr, "[RES] DLSS upscaling: rendering %ux%u, output %ux%u%c", s_bbw, s_bbh, s_outw, s_outh, 10);
         }
     }
@@ -80,21 +101,22 @@ static void res_no_upscaler(void)   /* upscaling asked for, but it cannot run he
 static u32 s_shared_z = 0;
 static int shared_depth_make(void)
 {
-    const u32 dim = BBW > 2048 ? BBW : 2048;
-    if (s_d3d.depth_buffer && s_shared_z >= dim) return 0;
+    static u32 s_shared_h = 0;
+    const u32 dim = BBW > 2048 ? BBW : 2048, dimh = BBH > 2048 ? BBH : 2048;
+    if (s_d3d.depth_buffer && s_shared_z >= dim && s_shared_h >= dimh) return 0;
     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC dd = {0};
     dd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    dd.Width = dim; dd.Height = dim; dd.DepthOrArraySize = 1; dd.MipLevels = 1;
+    dd.Width = dim; dd.Height = dimh; dd.DepthOrArraySize = 1; dd.MipLevels = 1;
     dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT; dd.SampleDesc.Count = 1; dd.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
     dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
     D3D12_CLEAR_VALUE cv = {0}; cv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT; cv.DepthStencil.Depth = 1.0f;
     ID3D12Resource* r = NULL;
     const HRESULT hr = s_d3d.device->lpVtbl->CreateCommittedResource(s_d3d.device, &hp, D3D12_HEAP_FLAG_NONE, &dd,
         D3D12_RESOURCE_STATE_DEPTH_WRITE, &cv, &IID_ID3D12Resource, (void**)&r);
-    if (FAILED(hr) || !r) { fprintf(stderr, "[D3D12] shared depth buffer %ux%u failed (0x%08lX)%c", dim, dim, (unsigned long)hr, 10); return -1; }
+    if (FAILED(hr) || !r) { fprintf(stderr, "[D3D12] shared depth buffer %ux%u failed (0x%08lX)%c", dim, dimh, (unsigned long)hr, 10); return -1; }
     if (s_d3d.depth_buffer) s_d3d.depth_buffer->lpVtbl->Release(s_d3d.depth_buffer);
-    s_d3d.depth_buffer = r; s_shared_z = dim;
+    s_d3d.depth_buffer = r; s_shared_z = dim; s_shared_h = dimh;
     D3D12_DEPTH_STENCIL_VIEW_DESC dv = {0};
     dv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT; dv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
     D3D12_CPU_DESCRIPTOR_HANDLE h;
@@ -186,9 +208,9 @@ static void cull_block_reset(void)
 {
     extern uint8_t* vm_base; const u32 b = 0x008E40F8u;
     if (!vm_base) return;
-    const u32 w = lod_be(b), h = lod_be(b + 4u); const float s = (float)w / 1280.0f;
-    if (w <= 1280u || w * 720u != h * 1280u || lod_f(b + 0x48u) != 640.0f * s || lod_f(b + 0x4Cu) != 640.0f * s ||
-        lod_f(b + 0x50u) != -360.0f * s || lod_f(b + 0x54u) != 360.0f * s) return;
+    if (!s_cvb_w || lod_be(b) != s_cvb_w || lod_be(b + 4u) != s_cvb_h) return;
+    for (u32 i = 0; i < 4u; i++) if (lod_f(b + 0x48u + 4u * i) != s_cvb_v[i]) return;
+    s_cvb_w = 0;
     *(volatile u32*)(vm_base + b) = __builtin_bswap32(1280u); *(volatile u32*)(vm_base + b + 4u) = __builtin_bswap32(720u);
     lod_wf(b + 0x48u, 640.0f); lod_wf(b + 0x4Cu, 640.0f); lod_wf(b + 0x50u, -360.0f); lod_wf(b + 0x54u, 360.0f);
 }
