@@ -939,6 +939,7 @@ static int mi_default(int i)   /* the built-in default's index */
     if (!strcmp(k, "FIELD_OF_VIEW")) return 4;   /* 100 % */
     if (!strcmp(k, "FULLSCREEN")) return 1;   /* local: fullscreen by default */
     if (!strcmp(k, "PAD_DZ_RIGHT") || !strcmp(k, "PAD_DZ_LEFT")) return 7;   /* 35 %, the game's own */
+    if (!strcmp(k, "ASPECT_RATIO")) return 4;   /* 16:9 */
     if (!strcmp(k, "LOD_CLASS_SCALE")) return 2;   /* 1.5x, as the launcher sets it */
     return 0;
 }

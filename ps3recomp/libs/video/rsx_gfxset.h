@@ -38,22 +38,27 @@ static volatile u32 s_gs_nbuf = 3;           /* BACK_BUFFERS asked for; s_nbuf =
 static volatile int s_gs_fg = 0;             /* FSR_FG asked for */
 static float s_gs_rs = 0.0f;
 
-/* ULTRAWIDE=1: the picture takes the shape of the screen, from 5:4 (more above and below) to 32:9 (more at the sides); black
- * bars beyond. Read once at the start: the camera and the vertex programs count on it. UW_ASPECT=WxH: another shape (tests). */
+/* ASPECT_RATIO=W:H: the shape of the picture, 16:9 when not set; black bars where the screen has another one. Higher than 16:9
+ * shows more above and below, wider more at the sides. Read once at the start: the camera and the vertex programs count on it.
+ * Screens sold as 21:9 are 64:27, 43:18 or 12:5: a ratio close to the screen's own becomes exactly that one.
+ * UW_ASPECT=WxH: another screen (tests). */
 extern float g_rsx_uw_k;   /* cellVideoOut.c: s_uw_k for the game's camera */
 static void uw_shape_init(void)
 {
-    const char* e = getenv("ULTRAWIDE"); if (!e || *e != '1') return;
-    unsigned w = 0, h = 0; const char* a = getenv("UW_ASPECT");
-    if (!a || sscanf(a, "%ux%u", &w, &h) != 2) {
+    const char* e = getenv("ASPECT_RATIO"); unsigned a = 0, b = 0, w = 0, h = 0;
+    if (!e || sscanf(e, "%u:%u", &a, &b) != 2 || !a || !b) return;
+    float r = (float)a / (float)b;
+    if (a * 9u == b * 16u) return;
+    const char* t = getenv("UW_ASPECT");
+    if (!t || sscanf(t, "%ux%u", &w, &h) != 2) {
         DEVMODEA dm; memset(&dm, 0, sizeof dm); dm.dmSize = sizeof dm;   /* the screen the window opens on, in its own pixels */
         if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &dm)) { w = dm.dmPelsWidth; h = dm.dmPelsHeight; }
     }
-    if (!w || !h) return;
-    float k = (float)w * 9.0f / ((float)h * 16.0f);
+    if (w && h && fabsf((float)w / (float)h / r - 1.0f) < 0.04f) r = (float)w / (float)h;
+    float k = r * 9.0f / 16.0f;
     if (k > 0.99f && k < 1.01f) k = 1.0f; if (k < 0.7f) k = 0.7f; if (k > 2.0f) k = 2.0f;
     s_uw_k = g_rsx_uw_k = k;
-    fprintf(stderr, "[RES] ULTRAWIDE: screen %ux%u, picture %.4f : 1 (16:9 x %.4f)%c", w, h, 16.0 / 9.0 * k, k, 10);
+    fprintf(stderr, "[RES] ASPECT_RATIO %u:%u on a screen of %ux%u: picture %.4f : 1 (16:9 x %.4f)%c", a, b, w, h, 16.0 / 9.0 * k, k, 10);
 }
 static void res_dims(float sc, u32* w, u32* h)
 {

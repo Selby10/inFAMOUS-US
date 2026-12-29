@@ -1028,7 +1028,7 @@ static u32   s_bbw = 0, s_bbh = 0;
 /* DLSS upscaling renders below the output size: RBW x RBH = the internal render size (s_bbw: render targets, depth,
  * the display buffer), BBW x BBH = the swap chain / window / overlay size (s_outw while upscaling, else the same). */
 static u32   s_outw = 0, s_outh = 0;
-/* ULTRAWIDE=1 (rsx_ultrawide.h): s_uw_k = shape of the picture / 16:9. Above 1 the targets are wider than the game's 1280x720
+/* ASPECT_RATIO (rsx_ultrawide.h): s_uw_k = shape of the picture / 16:9. Above 1 the targets are wider than the game's 1280x720
  * times RES_SCALE, below 1 they are higher. RES_ON = the targets are not the game's size. */
 static float s_uw_k = 1.0f;
 #define UW_KX (s_uw_k > 1.0f ? s_uw_k : 1.0f)

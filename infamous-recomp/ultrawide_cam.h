@@ -1,4 +1,4 @@
-/* ultrawide_cam.h -- the game's camera for a picture of another shape than 16:9 (ULTRAWIDE=1, rsx_ultrawide.h).
+/* ultrawide_cam.h -- the game's camera for a picture of another shape than 16:9 (ASPECT_RATIO, rsx_ultrawide.h).
  *
  * func_00332740 sets a camera's lens: half the vertical angle's tangent goes to +0x2A4, that times the shape (+0x29C) to +0x2A0,
  * then it calls the camera's own method (vtable +0x58, func_00335388), which builds the projection from the two tangents. That
@@ -56,8 +56,8 @@ inline void build(ppu_context* ctx)
 
 inline void install()
 {
-    const char* e = std::getenv("ULTRAWIDE");
-    if (!e || *e != '1') return;
+    const char* e = std::getenv("ASPECT_RATIO");
+    if (!e || !*e || !std::strcmp(e, "16:9")) return;
     if (vm_read32(kBuild) != 0x3800FF80u || vm_read32(kBuild + 4u) != 0x119F038Cu) {   /* li r0,-0x80; vspltisw v12,-1 */
         std::fprintf(stderr, "[UWCAM] not installed: EBOOT words differ (0x%08X 0x%08X)\n", vm_read32(kBuild), vm_read32(kBuild + 4u));
         return;

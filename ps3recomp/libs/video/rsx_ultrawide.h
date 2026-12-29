@@ -1,10 +1,10 @@
-/* rsx_ultrawide.h (part of rsx_d3d12_backend.c) -- a picture of another shape than 16:9 (ULTRAWIDE=1).
+/* rsx_ultrawide.h (part of rsx_d3d12_backend.c) -- a picture of another shape than 16:9 (ASPECT_RATIO).
  * Written for wide pictures; on a high one (16:10) "left / right" below are the top and the bottom.
  *
  * The placing of the HUD (uw_guest_index, uw_cl_anchor, uw_classify, uw_hud_viewport) and the position evaluator it uses
  * (rsx_vp_pos_slice_*, rsx_vp_decompiler.c) are boingusoalgo's work: inFAMOUSreborn-oalgo, pull request 24, from its
  * ps3recomp folder (MIT, see ps3recomp/LICENSE). Changed here: several threads record draws, the size comes from
- * RES_SCALE and the shape of the screen, and the scale from the target drawn to (upscalers).
+ * RES_SCALE and ASPECT_RATIO, and the scale from the target drawn to (upscalers).
  *
  * The game draws its scene off-screen and puts it on the display buffer with one opaque full-screen pass. Every later draw
  * there is HUD, menu, subtitle or movie, laid out for a 16:9 screen: it keeps its shape in the middle (UW_HUD=1), its
