@@ -79,14 +79,18 @@ long long now_ms()
 
 /* Cole's character object or 0 (majority vote over the player pointers listed at the top).  Current health may be
  * above max here: the game can lower max under a value the Max Health option raised, and we still need Cole then. */
-uint32_t player_object()
+uint32_t player_object(bool require_unique_cole = false)
 {
     if (!vm_base) return 0;
     uint32_t v[5]; int n = 0;
     for (uint32_t s : kPlayerSlots) v[n++] = vm_read32(s);
     uint32_t best = 0; int best_votes = 0;
     for (int i = 0; i < n; ++i) {
-        if (!heap_ptr(v[i])) continue;
+        if (!heap_ptr(v[i]) || v[i] == best) continue;
+        if (require_unique_cole) {
+            if (vm_read32(v[i]) != kClassCole) continue;
+            if (best) return 0;  /* Different Cole actors still referenced during a transition. */
+        }
         int votes = 0;
         for (int j = 0; j < n; ++j) votes += (v[j] == v[i]);
         if (votes > best_votes) { best_votes = votes; best = v[i]; }
@@ -1138,6 +1142,15 @@ bool freeze_hooks_install()
     return true;
 }
 } // namespace
+
+/* Read at the point of use. Guest addresses may be recycled even within a presented frame. */
+extern "C" uint32_t infamous_player_anim_object(void)
+{
+    const uint32_t cole = player_object(true);
+    if (!cole) return 0;
+    const uint32_t anim = vm_read32(cole + kOffAnim);
+    return heap_ptr(anim) ? anim : 0;
+}
 
 /* stubs.cpp infamous_anim_lod_skip, at the entry of func_000285A0(anim) on the main thread: the stand-in's own animation
  * job is not kicked ("done"); its bones are Cole's, written here and in the tick.  1 = skip. */
