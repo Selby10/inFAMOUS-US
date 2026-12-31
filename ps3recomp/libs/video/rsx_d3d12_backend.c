@@ -6517,10 +6517,11 @@ static void tp_flush_frees_upto(int mark)
     memmove(&s_tp_pending[0], &s_tp_pending[mark], (size_t)(s_tp_pending_n - mark) * sizeof(s_tp_pending[0]));
     s_tp_pending_n -= mark;
 }
+static int s_hd_n;   /* rsx_hdpack.h */
 static u64 tex_cache_budget(void)
 {
     static u64 b = 0;
-    if (!b) { const char* e = getenv("TEX_CACHE_MB"); long mb = e ? atol(e) : 1024; if (mb < 64) mb = 64; b = (u64)mb << 20; }
+    if (!b) { const char* e = getenv("TEX_CACHE_MB"); long mb = e ? atol(e) : s_hd_n ? 3072 : 1024; if (mb < 64) mb = 64; b = (u64)mb << 20; }   /* rsx_hdpack.h */
     return b;
 }
 static DXGI_FORMAT tex95_srv_dxgi(u32 fmt, u32 w, u32 h)
@@ -6567,6 +6568,7 @@ static u64 kg_fnv(const u8* p, u32 nb)
     return h;
 }
 #include "rsx_picmods.h"   /* picture mods: mods\\ */
+#include "rsx_hdpack.h"    /* larger pictures: mods\\<Mod>\\textures.hdp */
 #include "rsx_padicons.h"  /* our own button icons per controller */
 static int kg_add(FILE* f, const u32 h[5])
 {
@@ -6631,7 +6633,7 @@ static inline u32 pic_key(int kbm, u32 w, u32 h, u32 basef, int cube, u32 cs)
 {
     if (kbm && kg_hit(w, h, basef, cube, cs)) return KG_CSUM_KBM;
     const int i = pm_hit(w, h, basef, cube, cs); if (i) return pm_key(i);
-    const int k = pi_hit(w, h, basef, cube, cs); return k ? pi_key(k) : 0u;
+    const int k = pi_hit(w, h, basef, cube, cs); return k ? pi_key(k) : hd_key(w, h, basef, cube, cs);
 }
 /* ---- v228 TEXCS: the frame's texture checksums in parallel at the top of the prepass --------------------------
  * Every cached texture bound in a frame is re-validated once per frame (tex_csum_faces / tex_csum_dense below:
@@ -7617,6 +7619,18 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
         if (_pi) { static int _n = 0; if (_n < 60) { _n++; fprintf(stderr, "[PADICONS] picture %d (%ux%u -> %ux%u) from %s (tex 0x%08X)%c", _pii - 1, w, h, _pi->W, _pi->H, _pii > MAPI_BASE ? "the map icons" : s_pi_set[s_pi_show].name, off, 10); } }
     }
     if (s_pi_nat || _pi) pi_note(off, _pi ? _pii : 0);
+    /* larger pictures (rsx_hdpack.h) go the way of the icons: their own size and levels */
+    PiPic _hdp; const u32* _hdl = NULL; u32 _hdlofs[RSX_MAX_TEXTURE_LEVELS]; u32 _hdk = 0;
+    if (!_kg_src && !_pmi && !_pii && dxt && !cube && s_hd_tab) {
+        const u32 _nb = blkrow * blkrows, _cs = tex_csum_faces(vm_base + off, _nb, 0);
+        _hdk = hd_key(w, h, basef, cube, _cs);   /* before the picture is taken: one that arrives in between is seen at the next check */
+        const HdPic* _hq = hd_take(w, h, basef, _cs, vm_base + off, _nb);
+        if (_hq) {
+            memset(&_hdp, 0, sizeof _hdp); _hdp.W = _hq->e->W; _hdp.H = _hq->e->H; _hdp.nlev = tex_mips_on() ? _hq->e->nlev : 1u;
+            u32 _at = 0; for (u32 _l = 0; _l < _hdp.nlev; _l++) { _hdlofs[_l] = _at; _at += pm_bytes(pm_lev(_hdp.W, _l), pm_lev(_hdp.H, _l), basef); }
+            _hdl = _hdlofs; _pi = &_hdp; _kg_src = _hq->px;
+        }
+    }
     const u32 _hw = _pi ? _pi->W : w, _hh = _pi ? _pi->H : h; rsx_tex_layout _htl = tl;   /* what the host resource gets */
     if (_pi) { rsx_texture_layout(fmt, _hw, _hh, &_htl); pitch = (_htl.dst_row_bytes + 255) & ~255u; }
     u32 _nlev = 1;
@@ -8081,7 +8095,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
     for (u32 _f = 0; _f < _nf && _nlev > 1; _f++)          /* v146: mip levels 1.. */
         for (u32 _l = 1; _l < _nlev; _l++)
             tex_decode_d(_map0 + _mip_off[_f][_l], _mip_pitch[_l],   /* v235D TEX_FAST_DECODE */
-                               _pi ? _kg_src + (_pi->lofs[_l] - _pi->lofs[0]) : _pm ? _pm->px + _pm->lofs[_l] : vm_base + _off0 + (u64)_f * _face_bytes + _lv[_l].offset,
+                               _hdl ? _kg_src + _hdl[_l] : _pi ? _kg_src + (_pi->lofs[_l] - _pi->lofs[0]) : _pm ? _pm->px + _pm->lofs[_l] : vm_base + _off0 + (u64)_f * _face_bytes + _lv[_l].offset,
                                _lv[_l].w, _lv[_l].h, &_lv[_l].tl, rsx_texture_argb_is_rgba());
     if (!_use_ring) t->up->lpVtbl->Unmap(t->up, 0, NULL);
     s_txs_mip1 = hz_tsc();
@@ -8164,7 +8178,7 @@ static int vp_upload_tex_slot_impl(u32 off, u32 w, u32 h, u32 fmt, int cube, u32
       t->csum = ((fmt & 0x9F) == 0x81) ? tex_csum_dense(vm_base + off, nb)
                                        : tex_csum_faces(vm_base + off, nb, face_stride);
       if (s_tww_on > 0) tww_note(slot, off, ((fmt & 0x9F) == 0x81 || !face_stride) ? nb : 5u * face_stride + nb, t->csum, tww_g0);   /* local TEX_WW */
-      t->csum ^= _kg_k && kg_hit(w, h, basef, cube, t->csum) ? KG_CSUM_KBM : _pmi ? pm_key(_pmi) : _pii ? pi_key(_pii) : 0u; t->csum ^= more0; }   /* v193: same rule as the bind check; the mod as decided for this upload */
+      t->csum ^= _kg_k && kg_hit(w, h, basef, cube, t->csum) ? KG_CSUM_KBM : _pmi ? pm_key(_pmi) : _pii ? pi_key(_pii) : _hdk; t->csum ^= more0; }   /* v193: same rule as the bind check; the mod as decided for this upload */
     #undef TEX_CSUM
     return slot;
 }

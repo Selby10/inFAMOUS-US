@@ -31,6 +31,7 @@ static int* volatile s_pm_tab = NULL;     /* checksum -> first picture + 1; set 
 static u32 s_pm_mask = 0;
 static u64 s_pm_sig = 0xCBF29CE484222325ULL;   /* names, sizes and dates of the mods' files */
 static char s_pm_root[3][MAX_PATH * 2]; static int s_pm_nroot = 0;
+static int hd_open(int unit, const char* dir); static void hd_ready(void);   /* rsx_hdpack.h */
 static u8* prep_read_pack(const char* name, u32* len);   /* rsx_pso_prep.h */
 
 static u32 pm_lev(u32 v, u32 l) { v >>= l; return v ? v : 1u; }
@@ -286,13 +287,15 @@ static void pm_unit_add(const char* dir, const char* mod, const char* moddir)
         break; }
     const char* e = getenv(u->key); u->on = !(e && *e == '0');
     char t[MAX_PATH * 2 + 32]; snprintf(t, sizeof t, "%s\\texture_patches", dir); pm_files(s_pm_nunit, t, NULL, 3);
+    const int hd = hd_open(s_pm_nunit, dir); u->total += hd; u->found += hd;
     if (u->total) s_pm_nunit++;
 }
 static void pm_find(const char* dir, const char* mod, const char* moddir, int deep)
 {
     char pat[MAX_PATH * 2 + 32], nm[96]; WIN32_FIND_DATAA fd; snprintf(pat, sizeof pat, "%s\\texture_patches", dir);
+    char hdp[MAX_PATH * 2 + 32]; snprintf(hdp, sizeof hdp, "%s\\textures.hdp", dir);
     if (pm_modname(dir, nm, sizeof nm)) { mod = nm; moddir = dir; }
-    if (GetFileAttributesA(pat) != INVALID_FILE_ATTRIBUTES) pm_unit_add(dir, mod, moddir);
+    if (GetFileAttributesA(pat) != INVALID_FILE_ATTRIBUTES || GetFileAttributesA(hdp) != INVALID_FILE_ATTRIBUTES) pm_unit_add(dir, mod, moddir);
     if (!deep) return;
     snprintf(pat, sizeof pat, "%s\\*", dir); HANDLE h = FindFirstFileA(pat, &fd); if (h == INVALID_HANDLE_VALUE) return;
     do {
@@ -358,6 +361,7 @@ static void pm_start(void)
         for (int i = 0; i < 3; i++) { char q[MAX_PATH + 32]; snprintf(q, sizeof q, "%s%s", exe, rel[i]);
             if (!GetFullPathNameA(q, sizeof s_pm_root[0], s_pm_root[s_pm_nroot], NULL) || GetFileAttributesA(s_pm_root[s_pm_nroot]) == INVALID_FILE_ATTRIBUTES) continue;
             pm_find(s_pm_root[s_pm_nroot], "", "", 5); s_pm_nroot++; }
+        hd_ready();
         if (s_pm_npic) { HANDLE t = CreateThread(NULL, 0, pm_thread, NULL, 0, NULL); if (t) CloseHandle(t); }
     }
     MemoryBarrier(); s_pm_state = 2;
@@ -383,4 +387,4 @@ const char* rsx_pm_above(int i, int* n)   /* how many of its pictures an upper m
             if (o->unit < i && o->csum == p->csum && o->w == p->w && o->h == p->h && o->fmt == p->fmt && s_pm_unit[o->unit].on) { ++*n; if (!who) who = s_pm_unit[o->unit].name; break; } } }
     return who;
 }
-int rsx_pm_info(int i, int* total, int* found, int* other) { *total = s_pm_unit[i].total; *found = s_pm_unit[i].found; *other = s_pm_unit[i].other; return s_pm_tab != NULL; }
+int rsx_pm_info(int i, int* total, int* found, int* other) { *total = s_pm_unit[i].total; *found = s_pm_unit[i].found; *other = s_pm_unit[i].other; return s_pm_tab != NULL || !s_pm_npic; }
