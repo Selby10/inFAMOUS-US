@@ -9,7 +9,7 @@
  * 7 Portuguese, 8 Russian, 9 Korean, 11 Chinese, 16 Polish, 17 English (UK)). The PS3 system language picks from that
  * list, and one that isn't in it gets the list's first language (func_00089818).
  *
- * The port reports the title id BLES00000, which is none of them, so the game takes the first release, the US one:
+ * The port reports the title id BLES00000 (a US build its own, BCUS98119), so the game takes the first release, the US one:
  * English, French and Spanish only. Every other system language came out in English, although the disc has every
  * European language (dialog/archive/<language>.psarc, movies/subtitles/<language>). Reporting a real release id
  * would move the save folder (the game names it after that id), so instead, when the game reads the system language,

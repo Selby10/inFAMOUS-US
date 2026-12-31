@@ -320,6 +320,7 @@ static DWORD WINAPI frame_clock(LPVOID)
  * <root>/PS3_GAME/USRDIR/EBOOT.elf -> <root>. $PS3_VFS_ROOT overrides. */
 static char s_vfs_root[1024];
 
+extern "C" void cellGame_init_from_paramsfo(const char* sfo_path);   /* cellGame.c */
 static void derive_vfs_root(const char* eboot)
 {
     const char* env = getenv("PS3_VFS_ROOT");
@@ -1036,6 +1037,18 @@ int main(int argc, char** argv)
 
     derive_vfs_root(argv[1]);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
+#ifdef PORT_REGION_US
+    /* The game names its save folder and its data folder after the title id. With the placeholder BLES00000 it did not see saves
+     * and installed data of the US release. Only here: on the European disc the real id would move the saves this port has made,
+     * and change the languages (infamous_lang.h). The US one is the release the game takes for the placeholder anyway. */
+    {
+        static const char* const at[] = { "%s/PS3_GAME/PARAM.SFO", "%s/../PARAM.SFO", "%s/PARAM.SFO" };   /* disc, USRDIR, game folder */
+        for (const char* a : at) {
+            char sfo[1100]; snprintf(sfo, sizeof sfo, a, ppu_vfs_root);
+            if (FILE* f = fopen(sfo, "rb")) { fclose(f); cellGame_init_from_paramsfo(sfo); break; }
+        }
+    }
+#endif
 
     ppu_recomp_register();   /* lifted function table -> address map */
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */
