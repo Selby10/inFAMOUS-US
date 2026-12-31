@@ -35,6 +35,8 @@
 #include <dxgi1_6.h>
 #endif
 #include "rsx_dlss.h"
+#include "rsx_rt_ao.h"
+#include "rsx_rt_geo.h"
 
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "d3dcompiler.lib")
@@ -225,7 +227,7 @@ std::map<uint32_t, uint32_t> s_zeta_votes;
  * two frames is how far every STATIC object's c259 (its position relative to the camera) shifted: t_prev - t_cur.
  * Objects are matched across frames by program, material, vertex count and orientation (c256..c258); the shift
  * most of them agree on wins, so moving cars and people do not disturb it. */
-struct CamVote { uint32_t n; float m[16]; float zs, zo; };
+struct CamVote { uint32_t n; float m[16]; float zs, zo; uint32_t g; };   /* g: votes from G-buffer draws */
 std::map<uint64_t, CamVote> s_cam_votes;
 float s_cam_last_constants[16];
 CamVote* s_cam_last_vote = nullptr;   /* map entries stay in place until cam_finish clears them */
@@ -257,6 +259,7 @@ void cam_note(const rsx_dlss_draw_info* di)
             for (int r = 0; r < 4; r++) for (int k = 0; k < 4; k++) v.m[r * 4 + k] = c[(263 + k) * 4 + r];
             v.zs = di->posscale[2]; v.zo = di->posoffset[2];
         }
+        if (di->mrt) { if (!v.g) { v.zs = di->posscale[2]; v.zo = di->posoffset[2]; } v.g++; }
         v.n++;
     }
     if (uses(di->cuse, 256) && uses(di->cuse, 257) && uses(di->cuse, 258) && uses(di->cuse, 259) && c[259 * 4 + 3] == 1.0f) {
@@ -274,10 +277,21 @@ void cam_finish(Batch& b)
     b.cam_valid = 0; b.delta_valid = 0;
     const CamVote* best = nullptr; uint32_t total = 0;
     for (const auto& kv : s_cam_votes) { total += kv.second.n; if (!best || kv.second.n > best->n) best = &kv.second; }
-    if (best && best->n >= 20 && best->n * 4 >= total) {
+    /* The main view is whatever the G-buffer draws look through, however many other passes use other matrices (looking
+     * straight down they can outnumber it). Only without G-buffer votes does the all-draws majority decide. */
+    const CamVote* gbest = nullptr; uint32_t gtotal = 0;
+    for (const auto& kv : s_cam_votes) { gtotal += kv.second.g; if (kv.second.g && (!gbest || kv.second.g > gbest->g)) gbest = &kv.second; }
+    const bool by_gbuf = gbest && gbest->g >= 3;
+    if (by_gbuf) best = gbest;
+    if (best && (by_gbuf || (best->n >= 20 && best->n * 4 >= total))) {
         memcpy(b.cam, best->m, sizeof b.cam);
         for (int k = 0; k < 4; k++) b.cam[8 + k] = best->zs * best->m[8 + k] + best->zo * best->m[12 + k];   /* GL z -> D3D z */
         b.cam_valid = 1;
+    } else {
+        static int nlost = 0;
+        if (nlost++ % 120 == 0)
+            fprintf(stderr, "[RT-CAM] no camera this frame (best %u of %u draws, G-buffer %u of %u, lost %d times)%c", best ? (unsigned)best->n : 0u, (unsigned)total,
+                    gbest ? (unsigned)gbest->g : 0u, (unsigned)gtotal, nlost, 10);
     }
     if (s_obj_prev_valid) {
         std::vector<std::array<float, 3>> d;
@@ -352,7 +366,12 @@ void probe_write()
 void probe_draw(const rsx_dlss_draw_info* di, int q)
 {
     if (di->frame != s_pframe) {
-        if (s_pstate == 1 && !s_pd.empty()) { probe_write(); s_pstate = 2; s_pd.clear(); }
+        if (s_pstate == 1 && !s_pd.empty()) {
+            /* Only a frame that is itself a scene frame (>= 300 draws qualifying for jitter) is worth writing:
+             * the batch right after a scene frame is often the HUD/UI batch alone, which made the probe useless. */
+            if (s_pq >= 300) { probe_write(); s_pstate = 2; }
+            s_pd.clear();
+        }
         else if (s_pstate == 0 && s_pq >= 300) { if (--s_pskip <= 0) s_pstate = 1; }
         s_pframe = di->frame; s_pq = 0;
     }
@@ -1133,6 +1152,20 @@ int dlss_frame(ID3D12GraphicsCommandList* cl, ID3D12Resource* bb)
     barrier(cl, s_mv, s_mv_st, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     barrier(cl, s_dz, s_dz_st, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 
+    /* 2b. RT_AO=1: ambient occlusion on the scene colour the upscaler takes (the HUD merge keeps comparing against the
+     *     untouched s_in). The pass binds its own heap and pipeline; bind_compute() restores ours before the merge. */
+    ID3D12Resource* color_in = s_in;
+    if (rsx_rt_geo_enabled() && s_exec.cam_valid) {   /* RT_GEO=1: build this frame's acceleration structure and check it against the depth */
+        float geoinv[16];
+        if (invert4(s_exec.cam, geoinv))
+            if (ID3D12Resource* gd = rsx_rt_geo_run(cl, s_dz, s_in, w, h, s_exec.cam, geoinv, s_exec.jx, s_exec.jy)) color_in = gd;
+    }
+    if (color_in == s_in && rsx_rt_ao_enabled() && s_exec.cam_valid) {
+        float aoinv[16];
+        if (invert4(s_exec.cam, aoinv))
+            if (ID3D12Resource* ao = rsx_rt_ao_run(cl, s_dz, s_in, w, h, aoinv, s_exec.jx, s_exec.jy, s_mv, s_pdz, s_prev_jx, s_prev_jy, mv_on)) color_in = ao;
+    }
+
     /* 3. the upscaler (DLSS or FSR): render size in, output size out. Both take motion vectors in render pixels,
      *    pointing from this frame to the last one, and the jitter in pixels as applied to the projection. */
     barrier(cl, s_out, s_out_st, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1150,7 +1183,7 @@ int dlss_frame(ID3D12GraphicsCommandList* cl, ID3D12Resource* bb)
         ffxDispatchDescUpscale d = {};
         d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
         d.commandList = cl;
-        d.color = ffxApiGetResourceDX12(s_in, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+        d.color = ffxApiGetResourceDX12(color_in, FFX_API_RESOURCE_STATE_COMPUTE_READ);
         d.depth = ffxApiGetResourceDX12(s_dz, FFX_API_RESOURCE_STATE_COMPUTE_READ);
         d.motionVectors = ffxApiGetResourceDX12(s_mv, FFX_API_RESOURCE_STATE_COMPUTE_READ);
         d.output = ffxApiGetResourceDX12(s_out, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1174,7 +1207,7 @@ int dlss_frame(ID3D12GraphicsCommandList* cl, ID3D12Resource* bb)
 #ifdef PS3RECOMP_NGX
     if (!g.backend) {
         NVSDK_NGX_D3D12_DLSS_Eval_Params ep = {};
-        ep.Feature.pInColor = s_in; ep.Feature.pInOutput = s_out;
+        ep.Feature.pInColor = color_in; ep.Feature.pInOutput = s_out;
         ep.pInDepth = s_dz; ep.pInMotionVectors = s_mv;
         ep.InJitterOffsetX = g.jsign * s_exec.jx; ep.InJitterOffsetY = g.jsign * s_exec.jy;
         ep.InRenderSubrectDimensions.Width = w; ep.InRenderSubrectDimensions.Height = h;

@@ -27,6 +27,10 @@
 #include "rsx_getenv_cache.h"   /* cached getenv() for hot paths (2026-10-04) */
 #ifdef PS3RECOMP_DLSS
 #include "rsx_dlss.h"           /* optional NVIDIA DLAA (DLSS=1), rsx_dlss.cpp */
+#include "rsx_rt.h"             /* ray tracing groundwork (RT=1 / RT_SELFTEST=1), rsx_rt.cpp */
+#include "rsx_rt_light.h"       /* sun matrix recovery (RT_LIGHT=1), rsx_rt_light.cpp */
+#include "rsx_rt_geo.h"         /* ray tracing geometry capture (RT_GEO=1), rsx_rt_geo.cpp */
+extern void rsx_rt_city_note_draw(const rsx_state* st, u32 primitive, u32 first, u32 count);   /* rsx_rt_city.cpp */
 /* v243K: per-draw DLSS bookkeeping only when DLSS / FSR (or its probe) is configured -> with it off the FIFO thread
  * runs exactly the pre-PR path (no qualify test, no draw-info fill, no zeta-vote map, VCB_DEDUP identity unchanged). */
 static int dlss_hooks_on(void) { static int on = -1; if (on < 0) on = rsx_dlss_hooks_on(); return on; }
@@ -253,6 +257,13 @@ typedef struct {
     /* v30d VTX_INDEXED: unique vertices in the VB window + a u32 index list. Valid
      * only when ib_stamp == s_frame_no (records are reused frame to frame). */
     u32 ib_off, index_count, ib_stamp;
+    /* RT_GEO=1: the object matrix the vertex program reads (3x4, object -> camera-relative world) and its kind
+     * (0 unusable, 1 rigid, 2 pre-transformed), captured when the draw is recorded. */
+    float geo_m[12]; float geo_c[16]; int geo_kind;
+    float geo_cam[16]; int geo_has_cam;
+    float lt_c[16];  /* RT_LIGHT=1: c256..c259 as the vertex program read them */
+    u32 geo_guest; int geo_rigid;   /* RT_CITY_VIEW: guest address of the draw's index list; placement is a matrix */
+    u32 geo_flags;   /* bit0 writes depth, bit1 alpha tested, bit2 culls faces, bit3 culls FRONT, bit4 front face is CCW */
 } D3D12DrawRecord;
 
 /* v57: descriptor-window cache for a run of ordinary draws.  The old SRV
@@ -1598,6 +1609,7 @@ static int init_d3d12(u32 width, u32 height)
 
 #ifdef PS3RECOMP_DLSS
     rsx_dlss_device_init(s_d3d.device, RBW, RBH, BBW, BBH);   /* DLSS=1: start NGX (no-op otherwise) */
+    rsx_rt_device_init(s_d3d.device);   /* RT=1 / RT_SELFTEST=1: DXR self-test (phase 0); no-op otherwise */
     if (s_outw && !rsx_dlss_active()) {   /* upscaling asked for, but no DLSS here: render at the full size after all */
         s_bbw = s_outw; s_bbh = s_outh; s_res_scale = s_out_scale; s_outw = s_outh = 0;
         fprintf(stderr, "[RES] DLSS unavailable: rendering at the output size %ux%u%c", s_bbw, s_bbh, 10);
@@ -2198,6 +2210,9 @@ static int init_d3d12(u32 width, u32 height)
             }
         }
         rd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+#ifdef PS3RECOMP_DLSS
+        rd.Flags |= D3D12_ROOT_SIGNATURE_FLAG_ALLOW_STREAM_OUTPUT;   /* ray tracing: posed character vertices */
+#endif
 
         ID3DBlob* sig = NULL; ID3DBlob* err = NULL;
         hr = D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err);
@@ -4401,6 +4416,9 @@ static const char s_shadow_fn[] =
     "    else if (zf == 5) r = (float4)(d != z); else if (zf == 6) r = (float4)(d >= z);\n"
     "    else if (zf == 7) r = (float4)1;\n"
     "    float lit = lerp(lerp(r.w, r.z, f.x), lerp(r.x, r.y, f.x), f.y);\n"
+    "#ifdef RSX_RTSPLIT\n"
+    "    if (rsx_rt_px >= RSX_RTSPLIT) lit = 1.0;\n"   /* RT_SHADOW 1 / 3: ray tracing replaces the game's sun shadow there */
+    "#endif\n"
     "    return lit.xxxx;\n"
     "}\n";
 static int fp_shadow_rewrite(char* hlsl, size_t cap, u32 shkey)
@@ -4476,12 +4494,26 @@ static int fp_shadow_rewrite(char* hlsl, size_t cap, u32 shkey)
               fprintf(stderr, "[SHADOW] v94 slope bias %.4f x depth gradient (SHADOW_SLOPE)%c", sl, 10); }
             fprintf(stderr, "[SHADOW] v92 compare bias %.7f (SHADOW_BIAS) -- v148 receiver-plane PCF off (SHADOW_RP=0)%c", b, 10); }
         }
-        const size_t bl = strlen(bias_hdr);
+        char rt_hdr[96] = { 0 };
+        const int rtm = rsx_rt_light_shadow_mode();
+        if (rtm == 1 || rtm == 3) {   /* the shader disk cache is keyed on the source, so each mode gets its own blob */
+            char* mn = strstr(hlsl, "main(PSInput input)");
+            char* br = mn ? strchr(mn, '{') : NULL;
+            static const char set[] = "\n    rsx_rt_px = input.position.x;";
+            const size_t sl = sizeof set - 1, u0 = strlen(hlsl);
+            if (br && u0 + sl + 1 <= cap) {
+                memmove(br + 1 + sl, br + 1, strlen(br + 1) + 1);
+                memcpy(br + 1, set, sl);
+                snprintf(rt_hdr, sizeof rt_hdr, "#define RSX_RTSPLIT %u.0\nstatic float rsx_rt_px = 0.0;\n", rtm == 1 ? s_bbw / 2u : 0u);
+            }
+        }
+        const size_t rl = strlen(rt_hdr), bl = strlen(bias_hdr);
         const size_t fl = sizeof(s_shadow_fn) - 1, used = strlen(hlsl);
-        if (used + fl + bl + 1 > cap) return -1;
-        memmove(hlsl + fl + bl, hlsl, used + 1);
-        memcpy(hlsl, bias_hdr, bl);
-        memcpy(hlsl + bl, s_shadow_fn, fl);
+        if (used + fl + bl + rl + 1 > cap) return -1;
+        memmove(hlsl + fl + bl + rl, hlsl, used + 1);
+        memcpy(hlsl, rt_hdr, rl);
+        memcpy(hlsl + rl, bias_hdr, bl);
+        memcpy(hlsl + rl + bl, s_shadow_fn, fl);
     }
     return patched;
 }
@@ -7892,6 +7924,33 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
                vpx[0] = k; vpx[1] = k; vpx[4] = -ux * k; vpx[5] = -uy * k; } }
 
 #ifdef PS3RECOMP_DLSS
+    if (dr) {   /* RT_GEO=1: remember the object matrix for the acceleration structure (no-op otherwise) */
+        const VPVSEntry* gve = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? &s_d3d.vp_vs[vs_idx] : NULL;
+        D3D12DrawRecord* wdr = (D3D12DrawRecord*)dr;   /* this record is ours to fill (as with vcb_slot above) */
+        wdr->geo_kind = rsx_rt_geo_classify((gve && gve->cvalid && !gve->crel) ? gve->cuse : NULL,
+                                            (const float*)st->vertex_constants, wdr->geo_m, wdr->geo_c);
+        /* remember this draw's camera before capture reuses geo_c: the builder picks the main camera from these */
+        wdr->geo_has_cam = (wdr->geo_kind != 0 && st->depth_mask);
+        if (wdr->geo_has_cam) memcpy(wdr->geo_cam, wdr->geo_c, sizeof wdr->geo_cam);
+        wdr->geo_rigid = wdr->geo_kind == 1;
+        wdr->geo_guest = 0;
+        if (wdr->geo_has_cam) {
+            extern u32 cellGcmResolveLocated(int local, u32 offset);
+            wdr->geo_guest = cellGcmResolveLocated((st->index_array_dma & 0xF) == 0, st->index_array_offset);
+        }
+        /* any other vertex program (characters among them keep their camera matrix in other constant slots): capture the
+         * positions it outputs (kind 3) instead of reading its constants. Only G-buffer draws are actually replayed. */
+        /* "pre-transformed" placements are reconstructed from constants that may not be the camera at all, so those are
+         * captured too, as is any program the builder has caught out (rsx_rt_skin_wants) */
+        if (gve && rsx_rt_skin_enabled() && (wdr->geo_kind != 1 || rsx_rt_skin_wants(vs_idx))) wdr->geo_kind = 3;
+        if (rsx_rt_light_enabled()) memcpy(wdr->lt_c, (const float*)st->vertex_constants + 256 * 4, sizeof wdr->lt_c);
+        wdr->geo_flags = (st->depth_mask ? 1u : 0u) | (((dr->alpha_ctl >> 16) & 1u) ? 2u : 0u) | ((dr->cull & 7u) << 2) | ((u32)(vs_idx & 0x7FF) << 8);
+        /* bit5: a decal -- blends into the G-buffer without writing depth. The game draws these as boxes around the
+         * ground or wall they mark, so their triangles are not surfaces and must not be ray traced. */
+        if (!st->depth_mask && (st->blend_enable || (st->blend_enable_mrt & 0xEu))) wdr->geo_flags |= 32u;
+        if (st->blend_enable || (st->blend_enable_mrt & 0xEu)) wdr->geo_flags |= 64u;   /* bits 6, 7: for the RT-HIT log */
+        if (!st->depth_test_enable) wdr->geo_flags |= 128u;
+    }
     if (dr && dlss_hooks_on()) {   /* DLAA: camera tracking / probe see the unjittered epilogue, then the scene draws get the jitter */
         const VPVSEntry* dve = (vs_idx >= 0 && vs_idx < s_d3d.vp_vs_n) ? &s_d3d.vp_vs[vs_idx] : NULL;
         rsx_dlss_draw_info di;
@@ -7909,6 +7968,13 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
         rsx_dlss_note_draw(&di, dlss_q);
         if (dlss_q) rsx_dlss_jitter_ndc(&vpx[4], &vpx[5]);
     }
+#ifdef PS3RECOMP_DLSS
+    if (dr && dr->geo_kind == 3) {   /* the epilogue as the shader will see it (jitter included), to undo it later */
+        D3D12DrawRecord* wdr = (D3D12DrawRecord*)dr;
+        wdr->geo_c[0] = vpx[0]; wdr->geo_c[1] = vpx[1]; wdr->geo_c[2] = vpx[2];
+        wdr->geo_c[3] = vpx[4]; wdr->geo_c[4] = vpx[5]; wdr->geo_c[5] = vpx[6];
+    }
+#endif
 #endif
 
     /* VPC_DUMP_FP=<hex fp>: for the first 3 draws using that fragment program,
@@ -9637,6 +9703,186 @@ static void gq_frame_end(void)
     if (s_gq_n[p]) s_d3d.cmd_list->lpVtbl->ResolveQueryData(s_d3d.cmd_list, s_gq_heap, D3D12_QUERY_TYPE_TIMESTAMP,
                                                            (UINT)(p * GQ_N), s_gq_n[p], s_gq_rb, (UINT64)p * GQ_N * 8);
 }
+
+#ifdef PS3RECOMP_DLSS
+/* Animated draws: run the draw a second time, vertex program only, streaming the posed positions into a buffer. The
+ * draw's vertex/index buffers, constants and textures are still bound. Returns 1 if the pipeline was changed. */
+static ID3D12PipelineState* skin_pso(int vs_idx)
+{
+    static struct { u32 hash; ID3D12PipelineState* pso; } cache[1024];
+    static int n = 0;
+    if (vs_idx < 0 || vs_idx >= s_d3d.vp_vs_n || !s_d3d.vp_vs[vs_idx].vs) return NULL;
+    const u32 hash = s_d3d.vp_vs[vs_idx].hash;
+    for (int i = 0; i < n; i++) if (cache[i].hash == hash) return cache[i].pso;
+    if (n >= 1024) return NULL;
+    ID3DBlob* vs = s_d3d.vp_vs[vs_idx].vs;
+    D3D12_INPUT_ELEMENT_DESC il[16];
+    for (int e = 0; e < 16; e++) {
+        il[e].SemanticName = "ATTR"; il[e].SemanticIndex = e; il[e].Format = DXGI_FORMAT_R32G32B32A32_FLOAT; il[e].InputSlot = 0;
+        il[e].AlignedByteOffset = (UINT)(e * 16); il[e].InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA; il[e].InstanceDataStepRate = 0;
+    }
+    static const D3D12_SO_DECLARATION_ENTRY so = { 0, "SV_Position", 0, 0, 4, 0 };
+    static const UINT stride = 16;
+    D3D12_GRAPHICS_PIPELINE_STATE_DESC pd; memset(&pd, 0, sizeof pd);
+    pd.pRootSignature = s_d3d.vp_root_sig;
+    pd.VS.pShaderBytecode = vs->lpVtbl->GetBufferPointer(vs); pd.VS.BytecodeLength = vs->lpVtbl->GetBufferSize(vs);
+    pd.StreamOutput.pSODeclaration = &so; pd.StreamOutput.NumEntries = 1;
+    pd.StreamOutput.pBufferStrides = &stride; pd.StreamOutput.NumStrides = 1;
+    pd.StreamOutput.RasterizedStream = D3D12_SO_NO_RASTERIZED_STREAM;
+    pd.InputLayout.pInputElementDescs = il; pd.InputLayout.NumElements = 16;
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID; pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    pd.SampleMask = UINT_MAX; pd.SampleDesc.Count = 1;
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    ID3D12PipelineState* pso = NULL;
+    HRESULT hr = s_d3d.device->lpVtbl->CreateGraphicsPipelineState(s_d3d.device, &pd, &IID_ID3D12PipelineState, (void**)&pso);
+    if (FAILED(hr)) { pso = NULL; fprintf(stderr, "[RT-SKIN] capture pipeline failed for vertex program %08X: 0x%08lX%c", hash, (unsigned long)hr, 10); }
+    else fprintf(stderr, "[RT-SKIN] capture pipeline ready for vertex program %08X%c", hash, 10);
+    cache[n].hash = hash; cache[n].pso = pso; n++;
+    return pso;
+}
+static int s_skin_why = 0;   /* RT-PART stage when skin_replay declines */
+static int skin_replay(const D3D12DrawRecord* dr)
+{
+    s_skin_why = 2;
+    if (!rsx_rt_skin_enabled()) return 0;
+    const u32 topo = (u32)topo_to_d3d(dr->topology);
+    const int indexed = dr->ib_stamp == s_rf_frame_no && dr->index_count && s_ib_res[s_rf_parity];
+    const u32 n = indexed ? dr->index_count : dr->vertex_count;
+    if (n < 3) return 0;
+    const u32 nv = topo == 4 ? n - n % 3 : topo == 5 ? (n - 2) * 3 : 0;   /* stream output writes triangle lists */
+    if (!nv) return 0;
+    s_skin_why = 3;
+    ID3D12PipelineState* pso = skin_pso(dr->vs_idx);
+    if (!pso) return 0;
+    s_skin_why = 4;
+    uint64_t va = 0, bytes = 0, counter = 0;
+    if (!rsx_rt_skin_alloc(s_d3d.cmd_list, s_rf_frame_no, nv, dr->geo_c, dr->geo_flags, &va, &bytes, &counter)) return 0;
+    D3D12_STREAM_OUTPUT_BUFFER_VIEW sv; sv.BufferLocation = va; sv.SizeInBytes = bytes; sv.BufferFilledSizeLocation = counter;
+    cmd_pso(pso);
+    s_d3d.cmd_list->lpVtbl->SOSetTargets(s_d3d.cmd_list, 0, 1, &sv);
+    if (indexed) s_d3d.cmd_list->lpVtbl->DrawIndexedInstanced(s_d3d.cmd_list, dr->index_count, 1, 0, 0, 0);
+    else         s_d3d.cmd_list->lpVtbl->DrawInstanced(s_d3d.cmd_list, dr->vertex_count, 1, 0, 0);
+    s_d3d.cmd_list->lpVtbl->SOSetTargets(s_d3d.cmd_list, 0, 1, NULL);
+    return 1;
+}
+
+/* RT_GEO=1: hand this G-buffer draw's GPU vertex/index data to the acceleration-structure builder (rsx_rt_geo.cpp).
+ * The buffers are the renderer's own upload heaps, so nothing is copied. */
+static void geo_note_replay(const D3D12DrawRecord* dr)
+{
+    if (!rsx_rt_geo_enabled()) return;
+    const u32 frame = s_rf_frame_no;
+    u64 vb = 0; u64 vsz = 0; const void* cpu = NULL;
+    if (dr->vb_chunk == VC_CHUNK_ID) {
+        u64 vcsz = 0; ID3D12Resource* vcr = vc_resource(&vcsz);
+        if (!vcr) { rsx_rt_geo_note_skipped(frame, 2); return; }
+        vb = vcr->lpVtbl->GetGPUVirtualAddress(vcr); vsz = vcsz;
+    } else {
+        u32 vck = dr->vb_chunk < VP_MAX_CHUNKS ? dr->vb_chunk : 0;
+        ID3D12Resource* vc = s_vpc_res[s_rf_parity][vck];
+        if (!vc || dr->vb_byte_offset >= s_vp_max_verts * 256u) { rsx_rt_geo_note_skipped(frame, 2); return; }
+        vb = vc->lpVtbl->GetGPUVirtualAddress(vc) + dr->vb_byte_offset;
+        vsz = (u64)s_vp_max_verts * 256u - dr->vb_byte_offset;
+        if (s_vpc_map[s_rf_parity][vck]) cpu = s_vpc_map[s_rf_parity][vck] + dr->vb_byte_offset;
+    }
+    const u32 stride = (dr->vb_stride >= 16u && dr->vb_stride <= 256u) ? dr->vb_stride : 256u;
+    const u32 topo = (u32)topo_to_d3d(dr->topology);
+    const int indexed = dr->ib_stamp == s_rf_frame_no && dr->index_count && s_ib_res[s_rf_parity];
+    if (topo != 4 && topo != 5) { rsx_rt_geo_note_skipped(frame, 0); return; }
+    if (indexed) {
+        if (topo == 5) { rsx_rt_geo_note_skipped(frame, 1); return; }
+        const u32* ix = (const u32*)(s_ib_map[s_rf_parity] + dr->ib_off);
+        u32 mx = 0;
+        for (u32 i = 0; i < dr->index_count; i++) if (ix[i] > mx) mx = ix[i];
+        if ((u64)(mx + 1u) * stride > vsz) { rsx_rt_geo_note_skipped(frame, 2); return; }
+        rsx_rt_geo_note_draw(frame, vb, stride, dr->vertex_count, s_ib_res[s_rf_parity]->lpVtbl->GetGPUVirtualAddress(s_ib_res[s_rf_parity]) + dr->ib_off,
+                             dr->index_count, mx, topo, dr->geo_kind, dr->geo_m, dr->geo_c, dr->geo_flags, cpu);
+    } else {
+        if ((u64)dr->vertex_count * stride > vsz) { rsx_rt_geo_note_skipped(frame, 2); return; }
+        rsx_rt_geo_note_draw(frame, vb, stride, dr->vertex_count, 0, 0, 0, topo, dr->geo_kind, dr->geo_m, dr->geo_c, dr->geo_flags, cpu);
+    }
+}
+#endif
+
+/* RT_LIGHTS_DUMP=<file>: every 10 s, write one frame's lighting draws (fragment program bytes with their
+ * inline constants, and the vertex constants) so the street lights' positions can be decoded offline. */
+static void lights_dump(const D3D12DrawRecord* dr, int shadow)
+{
+    static int on = -1; static const char* path = NULL;
+    static FILE* f = NULL; static u32 frame = 0, ndraw = 0; static ULONGLONG next = 0;
+    static u32 seen[2048]; static u32 nseen = 0;
+    if (on < 0) { path = getenv("RT_LIGHTS_DUMP"); on = (path && *path) ? 1 : 0; if (on) next = GetTickCount64() + 10000; }
+    if (!on) return;
+    if (f && frame != s_rf_frame_no) { fprintf(f, "END %u draws\n", ndraw); fclose(f); f = NULL;
+        fprintf(stderr, "[LIGHTS] wrote %u draws to %s\n", ndraw, path); }
+    if (!f) {
+        if (frame == s_rf_frame_no || GetTickCount64() < next) return;
+        next = GetTickCount64() + 10000; frame = s_rf_frame_no; ndraw = 0; nseen = 0;
+        f = fopen(path, "w"); if (!f) return;
+        fprintf(f, "FRAME %u backbuffer %ux%u\n", frame, s_d3d.width, s_d3d.height);
+    }
+    if (shadow || (dr->rt_mrt[0] | dr->rt_mrt[1] | dr->rt_mrt[2]) || !dr->fp_uc) return;
+    if (!dr->blend && !(dr->shkey & 15u) && dr->zsamp_zs < 0) return;   /* not a lighting-type draw */
+    if (ndraw >= 1500) return;
+    u32 k = 0, ch = 0, fh = 0, used = 0;
+    fp_scan(dr->fp_uc, 4096, &k, &ch, &fh, &used);
+    if (!used) return;
+    fprintf(f, "DRAW %u rt=%08X %ux%u vp=%u,%u,%ux%u n=%u topo=%u vs=%d blend=%d bk=%08X cull=%08X db=%g,%g zs=%d shkey=%X fp=%08X code=%08X full=%08X len=%u\n",
+            ndraw, dr->rt_off, dr->rt_w, dr->rt_h, dr->vp_x, dr->vp_y, dr->vp_w, dr->vp_h, dr->vertex_count, dr->topology,
+            dr->vs_idx, dr->blend, dr->blend_key, dr->cull, dr->dbmin, dr->dbmax, dr->zsamp_zs, dr->shkey, dr->fp_addr, ch, fh, used);
+    ndraw++;
+    for (int u = 0; u < 8; u++) if (dr->tex[u].set)
+        fprintf(f, " T%d off=%08X fmt=%02X %ux%u%s\n", u, dr->tex[u].off, dr->tex[u].fmt, dr->tex[u].w, dr->tex[u].h, dr->tex[u].cube ? " cube" : "");
+    u32 i = 0; while (i < nseen && seen[i] != fh) i++;
+    if (i == nseen && nseen < 2048) {
+        seen[nseen++] = fh;
+        fprintf(f, " UC %08X ", fh);
+        for (u32 b = 0; b < used; b++) fprintf(f, "%02x", dr->fp_uc[b]);
+        fprintf(f, "\n");
+    }
+    if (s_d3d.vp_cb_mapped) {
+        const float* c = (const float*)((const char*)s_d3d.vp_cb_mapped
+            + ((u64)s_rf_parity * s_max_draws + dr->vcb_slot) * VP_CB_STRIDE);
+        for (int r = 0; r < 288; r++) {
+            if (r == 32) r = 256;
+            const float* v = c + r * 4;
+            if (v[0] != 0 || v[1] != 0 || v[2] != 0 || v[3] != 0) fprintf(f, " C%d %g %g %g %g\n", r, v[0], v[1], v[2], v[3]);
+        }
+        const float* e = c + RSX_MAX_VERTEX_CONSTANTS * 4;
+        fprintf(f, " EPI %g %g %g %g %g %g %g %g\n", e[0], e[1], e[2], e[3], e[4], e[5], e[6], e[7]);
+    }
+}
+
+/* RT_LIGHT=1: give the sun-matrix solver this draw (shadow-pass or rigid G-buffer), keyed by a mesh identity both passes share. */
+static u32 s_shadow_pass = 0;   /* counts runs of shadow-map draws (one per cascade) */
+static void light_note_replay(const D3D12DrawRecord* dr)
+{
+    const u32 frame = s_rf_frame_no;
+    const u32 sz = rsx_rt_light_size();
+    const int shadow = dr->rt_w == sz && dr->rt_h == sz && !(dr->rt_mrt[0] | dr->rt_mrt[1] | dr->rt_mrt[2]);
+    const int gbuf = dr->lt_c[15] == 1.0f && (dr->rt_mrt[0] | dr->rt_mrt[1] | dr->rt_mrt[2]);
+    if (!shadow && !gbuf) return;
+    if (dr->is_clear) return;
+    u64 h = 1469598103934665603ull;
+    if (!rsx_rt_light_needs_keys(frame)) { rsx_rt_light_note(frame, h, shadow, dr->lt_c, s_shadow_pass); return; }
+#define LH(v) do { h ^= (u64)(v); h *= 1099511628211ull; } while (0)
+    LH(dr->index_count ? dr->index_count : dr->vertex_count);
+    const int indexed = dr->ib_stamp == s_rf_frame_no && dr->index_count && s_ib_map[s_rf_parity];
+    if (indexed) {
+        const u32* ix = (const u32*)(s_ib_map[s_rf_parity] + dr->ib_off);
+        for (u32 i = 0; i < dr->index_count && i < 48; i++) LH(ix[i]);   /* upload memory: slow to read */
+        if (dr->vb_chunk != VC_CHUNK_ID) {
+            u32 vck = dr->vb_chunk < VP_MAX_CHUNKS ? dr->vb_chunk : 0;
+            const u8* b = s_vpc_map[s_rf_parity][vck] ? s_vpc_map[s_rf_parity][vck] + dr->vb_byte_offset : NULL;
+            if (b) for (u32 i = 0; i < dr->index_count && i < 24; i++) { u32 v0; memcpy(&v0, b + (u64)ix[i] * (dr->vb_stride >= 16u ? dr->vb_stride : 256u), 4); LH(v0); }
+        }
+    } else {
+        LH(dr->vb_chunk == VC_CHUNK_ID ? dr->vb_byte_offset : 0);
+    }
+#undef LH
+    rsx_rt_light_note(frame, h, shadow, dr->lt_c, s_shadow_pass);
+}
+
 static void render_frame_exec(void)
 {
     static unsigned long long s_fg_native_present_total = 0;
@@ -11100,6 +11346,58 @@ static void render_frame_exec(void)
                 } else
                 s_d3d.cmd_list->lpVtbl->DrawInstanced(s_d3d.cmd_list,
                     dr->vertex_count, 1, 0, 0);
+#ifdef PS3RECOMP_DLSS
+                {   /* which shadow pass is this? a new one after any other draw or a change of map / viewport */
+                    static u64 last = 0; static int broke = 1;
+                    const u32 sz = rsx_rt_light_size();
+                    const int sh = dr->rt_w == sz && dr->rt_h == sz && !(dr->rt_mrt[0] | dr->rt_mrt[1] | dr->rt_mrt[2]);
+                    const u64 sig = ((u64)dr->rt_off << 32) ^ ((u64)dr->zeta_off << 16) ^ ((u64)dr->vp_x << 8) ^ (u64)dr->vp_y;
+                    if (sh && (broke || sig != last)) { s_shadow_pass++; last = sig; }
+                    broke = !sh;
+                    lights_dump(dr, sh);
+                    if (rsx_rt_light_lamps_mode() && !sh && dr->blend && dr->fp_uc && dr->rt_w >= 640 &&
+                        !(dr->rt_mrt[0] | dr->rt_mrt[1] | dr->rt_mrt[2]))
+                        rsx_rt_light_lamp_note(dr->fp_uc, dr->fp_uh);   /* a street lamp's lighting pass? */
+                    if (rsx_rt_light_active(s_rf_frame_no)) light_note_replay(dr);
+                    if (sh && dr->geo_kind == 3 && (dr->geo_flags & 1u) && rsx_rt_geo_enabled() && rsx_rt_light_casters()) {
+                        rsx_rt_caster_pass(s_shadow_pass);   /* capture what it casts, in view or not */
+                        if (skin_replay(dr)) cmd_pso(dpso ? dpso : vpso);
+                        rsx_rt_caster_pass(0);
+                    }
+                }
+                /* Scene draws are the multi-target (G-buffer) ones, plus any depth-writing draw into the same depth buffer:
+                 * some model parts are not always drawn with all the targets. */
+                int rt_take = 0;
+                if (rsx_rt_geo_enabled()) {
+                    static u32 gz = 0, gw = 0, gh = 0;
+                    const int mrt = dr_num_rts(dr) && (dr->rt_mrt[0] | dr->rt_mrt[1] | dr->rt_mrt[2]);
+                    if (mrt) { gz = dr->zeta_off; gw = dr->rt_w; gh = dr->rt_h; }
+                    rt_take = dr->geo_kind && (mrt || (gw && (dr->geo_flags & 1u) && dr->zeta_off == gz && dr->rt_w == gw && dr->rt_h == gh));
+                    if (rt_take && dr->geo_has_cam && dr->geo_guest)   /* RT_CITY_VIEW: finds the camera in the world */
+                        rsx_rt_geo_note_guest(s_rf_frame_no, dr->geo_guest, dr->geo_rigid, dr->geo_m, dr->geo_cam);
+                    if (rt_take && (dr->geo_flags & 32u)) {   /* decal box */
+                        static int keep = -1; static u32 left_out = 0;
+                        if (keep < 0) { const char* e = getenv("RT_DECALS"); keep = (e && *e && *e != '0') ? 1 : 0; }
+                        if (!keep) {
+                            rt_take = 0;
+                            if (++left_out % 20000 == 1) fprintf(stderr, "[RT-GEO] left out %u decal draws so far%c", left_out, 10);
+                        }
+                    }
+                    const u32 vh = (dr->vs_idx >= 0 && dr->vs_idx < s_d3d.vp_vs_n) ? s_d3d.vp_vs[dr->vs_idx].hash : 0;
+                    const u32 pn = dr->index_count ? dr->index_count : dr->vertex_count;
+                    rsx_rt_part_note(((u64)vh << 32) ^ ((u64)dr->fp_addr << 20) ^ pn, 1, vh, dr->fp_addr, pn, dr->geo_flags);   /* RT-PART log */
+                    s_skin_why = 5;
+                }
+                if (rt_take)
+                {
+                    if (dr->geo_has_cam) rsx_rt_geo_note_camera(s_rf_frame_no, dr->geo_cam);
+                    if (dr->geo_kind != 3) geo_note_replay(dr);
+                    else if (skin_replay(dr)) { cmd_pso(dpso ? dpso : vpso); s_skin_why = 5; }
+                    {   const u32 vh = (dr->vs_idx >= 0 && dr->vs_idx < s_d3d.vp_vs_n) ? s_d3d.vp_vs[dr->vs_idx].hash : 0;
+                        const u32 pn = dr->index_count ? dr->index_count : dr->vertex_count;
+                        rsx_rt_part_note(((u64)vh << 32) ^ ((u64)dr->fp_addr << 20) ^ pn, s_skin_why, vh, dr->fp_addr, pn, dr->geo_flags); }
+                }
+#endif
                 /* v166 signed blend: pass N (negative part) of a FUNC_*_SIGNED draw -- see rsx_blend_key. */
                 if (dpso && dr->fp_addr && (dr->blend_key & (3u << 27)) && dr_num_rts(dr) == 1) {
                     ID3D12PipelineState* pn = (s_fp_uc_override = dr->fp_uc, vp_get_fp_pso(dr->vs_idx, dr->fp_addr, dr->blend_key | (1u << 30),
@@ -15920,6 +16218,7 @@ static int dc_maxb(void)
 }
 static void d3d12_draw_indexed(void* ud, u32 primitive, u32 first, u32 count)
 {
+    rsx_rt_city_note_draw(s_d3d.current_rsx_state, primitive, first, count);   /* RT_CITY=1 diagnostics */
     if (count <= 256u) { d3d12_draw_indexed_one(ud, primitive, first, count); return; }
     const rsx_state* st = s_d3d.current_rsx_state;
     s_dc_runs++; s_dc_idx += count;

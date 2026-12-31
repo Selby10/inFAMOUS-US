@@ -81,6 +81,15 @@ if(_ps3recomp_ngx OR _ps3recomp_ffx)
     set(_ps3recomp_dlss ON)
     list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/rsx_dlss.cpp")
 endif()
+# Ray tracing groundwork (libs/video/rsx_rt.cpp): DXR self-test at device creation when RT=1 / RT_SELFTEST=1. Uses the Windows SDK
+# header dxcapi.h; dxcompiler.dll is loaded at run time.
+if(WIN32)
+    list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/rsx_rt.cpp")
+    list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/rsx_rt_ao.cpp")
+    list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/rsx_rt_city.cpp")
+    list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/rsx_rt_geo.cpp")
+    list(APPEND HLE_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/rsx_rt_light.cpp")
+endif()
 # cellAtrac decodes with FFmpeg's ATRAC3plus decoder as extracted by PPSSPP
 # (LGPL-2.1, kept separate in third_party/at3_standalone -- see its README).
 file(GLOB AT3_SOURCES "third_party/at3_standalone/*.cpp")
