@@ -648,6 +648,28 @@ typedef struct {
 } D3D12State;
 
 static D3D12State s_d3d;
+static int s_fg_proxy = 0;   /* AMD's frame generation swap chain is in place of ours */
+/* For the F1 counter, after each picture of the game went out: its swap chain counts generated pictures too, so the difference to
+ * ours over a second is what frame generation added. */
+static void fg_rates(void)
+{
+    extern void uiov_fg_rates(double fg_fps, double out_fps, int valid);
+    static LARGE_INTEGER f, t0; static UINT c0; static unsigned own = 0; static int have = 0, said = 0;
+    LARGE_INTEGER t; QueryPerformanceCounter(&t); own++;
+    if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    const double dt = (double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart;
+    if (have && dt < 1.0) return;
+    UINT c = 0; const HRESULT hr = s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &c);
+    if (FAILED(hr)) {
+        if (said++ < 3) fprintf(stderr, "[FSR] the frame generation swap chain gives no picture count (0x%08X)%c", (unsigned)hr, 10);
+        uiov_fg_rates(0.0, 0.0, 0);
+    } else if (have) {
+        const double all = (double)(UINT)(c - c0) / dt, game = (double)own / dt;
+        uiov_fg_rates(all > game ? all - game : 0.0, all, 1);
+    }
+    have = SUCCEEDED(hr) || have; c0 = c; own = 0; t0 = t;
+    if (FAILED(hr)) have = 0;
+}
 
 /* ---------------------------------------------------------------------------
  * Stage 1 (chunk-parallel FIFO translation), step 1: the per-thread backend context.
@@ -2242,6 +2264,7 @@ static int init_d3d12(u32 width, u32 height)
     /* FSR_FG=1: AMD FSR frame generation replaces the swap chain with its proxy (which presents real + generated frames) */
     { const int fgw = rsx_dlss_wrap_swapchain((void**)&s_d3d.swap_chain, s_d3d.cmd_queue);
       if (fgw < 0) { printf("[D3D12] ERROR: no swap chain left after the frame generation wrap\n"); return -1; }
+      s_fg_proxy = fgw > 0;
       if (fgw > 0) s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain); }
 #endif
     /* Create RTV descriptor heap */
@@ -14609,7 +14632,7 @@ skip_dump_consider: ;
           if (si) { extern void uiov_frame_shown(double ms); uiov_frame_shown(pace_ms()); }   /* VSync: Present waits for the screen */
           if (si) { const double w = pace_ms() - s_rx_tp; if (w > 0.3) rx_wait(2, w); }   /* VSync */
           rx_present_end();
-          if (FAILED(ph)) d3d12_present_failed(ph); }
+          if (FAILED(ph)) d3d12_present_failed(ph); else if (s_fg_proxy) fg_rates(); }
     rft_mark(RFT_PRESENT);
 
     const uint64_t ft_p1 = ft_p0 ? ps3_ft_now() : 0;

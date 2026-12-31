@@ -2507,6 +2507,32 @@ s32 cellPadGetCapabilityInfo(u32 port_no, CellPadCapabilityInfo* info)
     return CELL_OK;
 }
 
+/* PAD_RUMBLE=0 at the start, or Controller Vibration in the settings menu at any time. */
+static volatile LONG s_rumble_on = -1;
+static int pad_rumble_is_on(void)
+{
+    if (s_rumble_on < 0) { const char* e = getenv("PAD_RUMBLE"); InterlockedCompareExchange(&s_rumble_on, !(e && *e == '0'), -1); }
+    return s_rumble_on != 0;
+}
+/* rsx_ui_overlay.c. Off also stops motors that run now: the game may not send another value for a while. */
+void cellPad_set_rumble_enabled(int enabled)
+{
+    if (InterlockedExchange(&s_rumble_on, enabled != 0) == 0 || enabled) return;
+#if PAD_BACKEND_XINPUT
+    for (int port = 0; port < PAD_MAX_HOST_PORTS; port++) {
+        const int slot = pad_host_slot(port);
+#ifdef PS3RECOMP_SDL3
+        if (s_sdl_slot[slot] >= 0) { pad_sdl3_rumble(s_sdl_slot[slot], 0, 0); continue; }
+#endif
+        if (s_host_state[port].connected) { XINPUT_VIBRATION none = { 0, 0 }; XInputSetState((DWORD)slot, &none); }
+    }
+#endif
+#if PAD_BACKEND_SDL2
+    for (int port = 0; port < PAD_MAX_HOST_PORTS; port++)
+        if (s_sdl_controllers[port]) SDL_GameControllerRumble(s_sdl_controllers[port], 0, 0, 100);
+#endif
+}
+
 s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
 {
     if (!s_pad_initialized)
@@ -2516,8 +2542,8 @@ s32 cellPadSetActDirect(u32 port_no, CellPadActParam* param)
         return CELL_PAD_ERROR_INVALID_PARAMETER;
 
     param = GUEST_PTR(param, CellPadActParam*);
+    if (!pad_rumble_is_on()) return CELL_OK;
 #if defined(PS3RECOMP_SDL3) && PAD_BACKEND_XINPUT
-    if (!pad_rumble_enabled()) return CELL_OK;   /* PAD_RUMBLE=0 */
     const int slot = port_no < PAD_MAX_HOST_PORTS ? pad_host_slot((int)port_no) : 0;
     if (port_no < PAD_MAX_HOST_PORTS && s_sdl_slot[slot] >= 0) {   /* a PlayStation / Steam controller */
         pad_sdl3_rumble(s_sdl_slot[slot], param->motor[CELL_PAD_ACTUATOR_PARAM_SMALL], param->motor[CELL_PAD_ACTUATOR_PARAM_LARGE]);

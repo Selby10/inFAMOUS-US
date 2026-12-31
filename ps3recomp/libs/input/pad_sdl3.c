@@ -260,7 +260,7 @@ void pad_sdl3_update(void)
         read_pad(o->gp, &snap[i]);
         snap[i].kind = o->kind;
         /* PS3 motors hold their setting until the next SetActDirect; SDL rumble runs for a duration -> refresh it */
-        const uint16_t r = s_rumble ? (uint16_t)s_rumble_req[i] : 0;
+        const uint16_t r = (uint16_t)s_rumble_req[i];   /* cellPad.c asks for none while vibration is off; it can be turned on later */
         if (r != o->rumble_sent || (r && now >= o->rumble_at)) {
             p_SDL_RumbleGamepad(o->gp, (Uint16)((r & 0xFF) * 257), (Uint16)((r >> 8) * 257), r ? 600 : 0);
             o->rumble_sent = r; o->rumble_at = now + 400;

@@ -230,6 +230,18 @@ const DISPLAY: &[Row] = &[
         fallback: 0,
     },
     Row {
+        key: "PERF_OVERLAY_SCALE",
+        label: "Performance Overlay Size",
+        hint: "Size of the frame rate display (F1 in the game: simple, detailed, off).",
+        vals: &[
+            "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100",
+        ],
+        names: &[
+            "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%",
+        ],
+        fallback: 10,
+    },
+    Row {
         key: "LOW_LATENCY",
         label: "Low Latency",
         hint: "Starts each frame as late as possible, so the picture follows the controller sooner. \
@@ -500,6 +512,14 @@ const CONTROLS: &[Row] = &[
         fallback: 0,
     },
     Row {
+        key: "PAD_RUMBLE",
+        label: "Controller Vibration",
+        hint: "Lets the controller vibrate during the game.",
+        vals: &["1", "0"],
+        names: &["On", "Off"],
+        fallback: 0,
+    },
+    Row {
         key: "PAD_MOUSE_SPEED",
         label: "Mouse Speed",
         hint: "",
@@ -661,11 +681,13 @@ const INI_ORDER: &[&str] = &[
     "PRESENT_VSYNC",
     "BACK_BUFFERS",
     "UI_FPS_CAP",
+    "PERF_OVERLAY_SCALE",
     "LOW_LATENCY",
     "MEM_FULL",
     "KBM_GLYPHS",
     "PAD_ICONS",
     "PAD_CROSS",
+    "PAD_RUMBLE",
     "PAD_MOUSE_SPEED",
     "PAD_PORT_DZ",
     "PAD_DZ_RIGHT",

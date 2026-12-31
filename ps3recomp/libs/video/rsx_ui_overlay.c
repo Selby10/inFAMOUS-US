@@ -299,6 +299,25 @@ static void line_strip(const LPt* p, int n, float w)
     }
 }
 
+/* The arrows beside a value are drawn, not written: the game's font has '>' but no '<'. */
+static void chevron(float cx, float cy, float h, int left, const float col[4])
+{
+    const float hw = h * (left ? 0.28f : -0.28f); LPt p[3] = { { cx + hw, cy - h * 0.5f }, { cx - hw, cy }, { cx + hw, cy + h * 0.5f } };
+    for (int i = 0; i < 3; i++) memcpy(p[i].c, col, sizeof p[i].c);
+    line_strip(p, 3, h * 0.17f);
+}
+static float text_width(const char* t, int n, float sz);
+static void text_draw(const char* t, int n, float x, float y, float sz, const float col[4]);
+/* a value with its right end at x1, between arrows when it is the selected one */
+static void value_draw(const char* t, float x1, float y, float sz, int arrows, const float col[4])
+{
+    const int n = (int)strlen(t); const float ar = sz * 0.95f, w = text_width(t, n, sz);   /* room for an arrow, kept when there is none */
+    text_draw(t, n, x1 - ar - w, y, sz, col);
+    if (!arrows) return;
+    chevron(x1 - ar * 0.25f, y + sz * 0.62f, sz * 0.52f, 0, col);
+    chevron(x1 - ar * 1.75f - w, y + sz * 0.62f, sz * 0.52f, 1, col);
+}
+
 static unsigned utf8_next(const unsigned char** p)
 {
     const unsigned char* s = *p; unsigned c = *s++;
@@ -591,6 +610,8 @@ volatile int g_uiov_request = 0;
 typedef struct { const char* key; const char* label; int restart; int n; const char* val[MI_MAXV]; const char* name[MI_MAXV]; int cur, saved; } MItem;
 /* local: controller stick rows, read by cellPad.c (-1 = not set here) */
 extern volatile int g_ui_pad_port_dz, g_ui_pad_dz_l, g_ui_pad_dz_r, g_ui_pad_cam_accel;
+void cellPad_set_rumble_enabled(int enabled);   /* cellPad.c */
+static float s_hud_k = 1.0f;                    /* PERF_OVERLAY_SCALE: size of the F1 counter, 0.5 .. 1 */
 #define PCT21(a, b) { "0", "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100" }, \
     { a, "5%", "10%", "15%", "20%", "25%", "30%", "35%" b, "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%" }
 static MItem s_mi[] = {
@@ -618,6 +639,8 @@ static MItem s_mi[] = {
     { "BACK_BUFFERS",    "Buffering",          0, 2, { "3", "2" }, { "Triple", "Double" } },
     { "UI_FPS_CAP",      "Frame Rate Limit",   0, 16, { "0", "240", "200", "180", "165", "144", "120", "100", "90", "82", "72", "60", "50", "45", "40", "30" },
                                                      { "Off", "240 FPS", "200 FPS", "180 FPS", "165 FPS", "144 FPS", "120 FPS", "100 FPS", "90 FPS", "82 FPS", "72 FPS", "60 FPS", "50 FPS", "45 FPS", "40 FPS", "30 FPS" } },   /* v209b: Auto removed; local: 72..240 added, stays a < > row (mi_slider) */
+    { "PERF_OVERLAY_SCALE", "Performance Overlay Size", 0, 11, { "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100" },
+                                                           { "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%" } },
     { "LOW_LATENCY",     "Low Latency",        0, 4, { "0", "1", "2", "3" }, { "Off", "On", "On + NVIDIA Reflex", "On + Reflex Boost" } },   /* rsx_reflex.h; the last two only where the driver has Reflex (menu_open) */
     { "MEM_FULL",        "Graphics Memory",    0, 2, { "0", "1" }, { "As Needed", "Reserved" } },   /* rsx_grow.h */
     { "KBM_GLYPHS",      "Button Prompts",     0, 3, { "1", "0", "2" }, { "Automatic", "Controller", "Keyboard & Mouse" } },
@@ -625,6 +648,7 @@ static MItem s_mi[] = {
     { "PAD_ICONS",       "Controller Icons",   0, 9, { "auto", "original", "ds3", "ds4", "ds5", "x360", "xone", "xser", "swpro" },
                                                      { "Automatic", "Original (PS3)", "DualShock 3", "DualShock 4", "DualSense", "Xbox 360", "Xbox One", "Xbox Series", "Switch Pro" } },
     { "PAD_CROSS",       "Black Cross Behind Buttons", 0, 2, { "0", "1" }, { "Hidden", "Shown (original)" } },
+    { "PAD_RUMBLE",      "Controller Vibration", 0, 2, { "1", "0" }, { "On", "Off" } },
     { "PAD_MOUSE_SPEED", "Mouse Speed",        0, 5, { "900", "650", "450", "325", "225" }, { "1 (Slow)", "2", "3", "4", "5 (Fast)" } },
     /* local: controller sticks (cellPad.c): the port's extra dead zone, the game's own dead zone per stick, camera turn acceleration */
     { "PAD_PORT_DZ",     "Extra Stick Dead Zone (port)", 0, 2, { "0", "1" }, { "Off", "On (24%)" } },
@@ -696,7 +720,7 @@ int rsx_reflex_available(void); extern volatile int g_set_reflex;
 static int mi_tab(int i)
 {
     const char* k = s_mi[i].key;
-    static const char* const video[] = { "FULLSCREEN", "RES_SCALE", "UPSCALER", "FSR_FG", "PRESENT_VSYNC", "BACK_BUFFERS", "UI_FPS_CAP", "LOW_LATENCY", "MEM_FULL" };
+    static const char* const video[] = { "FULLSCREEN", "RES_SCALE", "UPSCALER", "FSR_FG", "PRESENT_VSYNC", "BACK_BUFFERS", "UI_FPS_CAP", "PERF_OVERLAY_SCALE", "LOW_LATENCY", "MEM_FULL" };
     if (i >= MOD_0) return *k ? TAB_MODS : -1;
     if (!strncmp(k, "PAD_", 4) || !strcmp(k, "KBM_GLYPHS")) return TAB_CONTROLS;
     for (int v = 0; v < (int)(sizeof video / sizeof video[0]); v++) if (!strcmp(k, video[v])) return TAB_VIDEO;
@@ -717,6 +741,7 @@ static const char* mi_help(int i)
         { "PRESENT_VSYNC",   "Waits for the screen: no torn pictures, but never faster than its refresh rate." },
         { "BACK_BUFFERS",    "Double can be a little more responsive with VSync on; triple is usually smoother." },
         { "UI_FPS_CAP",      "Highest frame rate. A limit saves power and heat." },
+        { "PERF_OVERLAY_SCALE", "Size of the frame rate display (F1: simple, detailed, off)." },
         { "LOW_LATENCY",     "Starts each frame as late as possible, so the picture follows the controller sooner. Helps most without a frame rate limit when the GPU is the bottleneck." },
         { "MEM_FULL",        "As Needed takes memory when a scene needs it; the first time in a heavy place that can stutter for a moment. Reserved takes enough for the heaviest places at once and keeps it." },
         { "FSR_FG",          "AMD frame generation: one made-up frame between two real ones." },
@@ -735,6 +760,7 @@ static const char* mi_help(int i)
         { "CAR_PARK_SCALE",  "How far away parked cars appear and vanish." },
         { "ANIM_LOD",        "Every 2nd Frame: simple characters move at half the frame rate. Saves CPU time." },
         { "KBM_GLYPHS",      "Which buttons the game's prompts show. Automatic follows what you used last." },
+        { "PAD_RUMBLE",      "Lets the controller vibrate during the game." },
         { "PAD_ICONS",       "The look of the controller buttons. Automatic follows the controller in use. Drawn for this version, not official icons. Button mods (Mods tab) are prioritized." },
         { "PAD_CROSS",       "The faint black cross behind the four buttons while you play. Always shown with the Original (PS3) icons." },
         { "JUMP_HZ",         "How often the game looks for something to grab or land on while Cole is in the air. Fewer searches save CPU time in jumps. The PS3 did it about 30 times a second." },
@@ -804,6 +830,8 @@ static void menu_apply(int i, HWND hwnd)
     else if (!strcmp(m->key, "LOW_LATENCY")) g_set_reflex = atoi(v) > 0 ? atoi(v) + 3 : 0;   /* 4 ours, 5 + Reflex, 6 + boost */
     else if (!strcmp(m->key, "CUTSCENE_SKIP")) g_ui_comic_skip = atoi(v);
     else if (!strcmp(m->key, "KBM_GLYPHS")) g_ui_kbm_glyphs = atoi(v);
+    else if (!strcmp(m->key, "PERF_OVERLAY_SCALE")) s_hud_k = (float)atoi(v) * 0.01f;
+    else if (!strcmp(m->key, "PAD_RUMBLE")) cellPad_set_rumble_enabled(atoi(v) != 0);
     else if (!strcmp(m->key, "PAD_ICONS")) g_ui_pad_icons = m->cur;
     else if (!strcmp(m->key, "PAD_CROSS")) g_ui_pad_cross = atoi(v);
     else if (!strcmp(m->key, "MAP_ICONS")) g_ui_map_icons = atoi(v);
@@ -843,6 +871,7 @@ static int mi_default(int i)   /* the built-in default's index */
 {
     const char* k = s_mi[i].key;
     if (!strcmp(k, "PAD_MOUSE_SPEED")) return 2;
+    if (!strcmp(k, "PERF_OVERLAY_SCALE")) return s_mi[i].n - 1;   /* 100 % */
     if (!strcmp(k, "FULLSCREEN")) return 1;   /* local: fullscreen by default */
     if (!strcmp(k, "PAD_DZ_RIGHT") || !strcmp(k, "PAD_DZ_LEFT")) return 7;   /* 35 %, the game's own */
     if (!strcmp(k, "LOD_CLASS_SCALE")) return 2;   /* 1.5x, as the launcher sets it */
@@ -1204,8 +1233,7 @@ static void build_menu(void)
                 const char* nm = m->name[m->cur];
                 text_draw(nm, (int)strlen(nm), x1 - text_width(nm, (int)strlen(nm), lsz), y, lsz, on ? wt : gr);
             } else {
-            char v[96]; snprintf(v, sizeof v, "%s   %s   %s", on ? "<" : " ", s_mi_own[r] && getenv(m->key) && *getenv(m->key) ? getenv(m->key) : vn, on ? ">" : " ");
-            text_draw(v, (int)strlen(v), x1 - text_width(v, (int)strlen(v), lsz), y, lsz, on ? wt : gr);
+            value_draw(s_mi_own[r] && getenv(m->key) && *getenv(m->key) ? getenv(m->key) : vn, x1, y, lsz, on, on ? wt : gr);
             }
         } else {
             const char* t = r == MR_RESET ? "Reset to Defaults" : r == MR_RESUME ? "Back" : "Quit Game";
@@ -1389,12 +1417,12 @@ static void build_trainer(void)
         }
         text_draw(r.label, (int)strlen(r.label), x0, y, lsz, locked ? dim : on ? wt : gr);
         char v[96];
-        if (r.kind == UIOV_TR_CHOICE) snprintf(v, sizeof v, "%s  %s  %s", on ? "<" : " ", r.value, on ? ">" : " ");
-        else snprintf(v, sizeof v, "%s", r.value);
+        snprintf(v, sizeof v, "%s", r.value);
         if (*v) {
             const float vsz = locked ? lsz * 0.78f : lsz;
             const float* vc = locked ? dim : (r.kind == UIOV_TR_CHOICE && r.on) ? grn : on ? wt : gr;
-            text_draw(v, (int)strlen(v), x1 - text_width(v, (int)strlen(v), vsz), y + (lsz - vsz) * 0.5f, vsz, vc);
+            if (r.kind == UIOV_TR_CHOICE) value_draw(v, x1, y + (lsz - vsz) * 0.5f, vsz, on, vc);
+            else text_draw(v, (int)strlen(v), x1 - text_width(v, (int)strlen(v), vsz), y + (lsz - vsz) * 0.5f, vsz, vc);
         }
     }
     if (s_tr_scroll + vis < n) text_draw("...", 3, x1 - text_width("...", 3, lsz), y - 8.0f, lsz, gr);
@@ -1504,6 +1532,10 @@ static void hf_frame(float ms)
  * different moment of every frame: the graph then showed differences the screen never had. */
 void uiov_frame_shown(double ms) { static double last = 0; if (last > 0) hf_frame((float)(ms - last)); last = ms; }
 static double s_fps_val = 0.0;
+/* AMD frame generation: what reached the screen, counted by its swap chain (rsx_d3d12_backend.c, once a second). valid = 0:
+ * no frame generation, or its count could not be read; the counter then shows the game's own frames only. */
+static double s_fg_fps = 0.0, s_out_fps = 0.0; static int s_fg_valid = 0;
+void uiov_fg_rates(double fg_fps, double out_fps, int valid) { s_fg_fps = fg_fps; s_out_fps = out_fps; s_fg_valid = valid != 0; }
 static void fps_log(double v)   /* PS3_TELEM: how steady the shown number is, every 10 s */
 {
     static int on = -1; if (on < 0) { const char* e = getenv("PS3_TELEM"); on = e && *e == '1'; }
@@ -1517,7 +1549,8 @@ static void fps_tick(void)
 {
     static LARGE_INTEGER f, t0; static unsigned n = 0;
     LARGE_INTEGER t; QueryPerformanceCounter(&t);
-    if (!f.QuadPart) { QueryPerformanceFrequency(&f); t0 = t; }
+    if (!f.QuadPart) { QueryPerformanceFrequency(&f); t0 = t;
+        const char* e = getenv("PERF_OVERLAY"); if (e && *e >= '0' && *e <= '2') g_uiov_show_fps = *e - '0'; }   /* PERF_OVERLAY=1|2: shown from the start */
     n++;
     const double dt = (double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart;
     if (dt >= 0.5) { s_fps_val = n / dt; n = 0; t0 = t; fps_log(s_fps_val); if (g_uiov_show_fps == 2) { hf_lows(); hf_cpu(); } }
@@ -1567,7 +1600,7 @@ static void rec_tick(void)
     if (s_rec == 3 && (now > s_rec_until || req)) s_rec = 0;
 }
 #define HP_W 268.0f   /* the detailed counter's panel */
-#define HP_H 172.0f
+#define HP_H (172.0f + (s_fg_valid ? 22.0f : 0.0f))   /* one more line while frame generation runs */
 static void rec_build(void)
 {
     if (!s_rec) return;
@@ -1576,7 +1609,7 @@ static void rec_build(void)
         snprintf(t, sizeof t, "REC %u:%02u   F7 = stop", sec / 60, sec % 60); }
     else if (s_rec == 2) snprintf(t, sizeof t, "Saving profile...");
     else snprintf(t, sizeof t, "Profile saved");
-    const float sz = 22.0f, w = text_width(t, (int)strlen(t), sz), y = g_uiov_show_fps == 2 ? 16.0f + HP_H + 8.0f : g_uiov_show_fps ? 64.0f : 16.0f;
+    const float sz = 22.0f, w = text_width(t, (int)strlen(t), sz), y = g_uiov_show_fps == 2 ? 16.0f + HP_H * s_hud_k + 8.0f : g_uiov_show_fps ? 24.0f + 40.0f * s_hud_k : 16.0f;
     const float x = s_menu_open && s_side > 0.0f ? s_vw - 16.0f - w - 24.0f : 16.0f;   /* beside the menu, like the counter */
     float bg[4], fg[4];
     rgba(bg, 0, 0, 0, 0.55f); rect(x, y, x + w + 24.0f, y + 36.0f, bg, bg, 0);
@@ -1621,6 +1654,10 @@ static void hud_detail(void)
         if (m > 1) line_strip(p, m, 1.1f);
         hud_text(r - 2.0f, gy0 + 0.5f, 11.0f, gr, 1, "%.0f ms", top);
     }
+    if (s_fg_valid) {   /* the game's frames are the big number; these are with the generated ones */
+        hud_text(l, y0 + 171.0f, 15.0f, wt, 0, "FG FPS %.0f", s_fg_fps);
+        hud_text(r, y0 + 171.0f, 15.0f, wt, 1, "Output %.0f FPS", s_out_fps);
+    }
     const float gpu = g_hud_gpu_ms;
     if (gpu > 0) hud_text(l, y0 + 115.0f, 15.0f, wt, 0, "GPU %.1f ms", gpu); else hud_text(l, y0 + 115.0f, 15.0f, gr, 0, "GPU -");
     hud_text(r, y0 + 115.0f, 15.0f, wt, 1, "CPU %.0f%%", s_hf_cpu);
@@ -1646,12 +1683,11 @@ static void hud_detail(void)
     }
     if (ms > 0) hud_text(l, y0 + 151.0f, 15.0f, gr, 0, "Limited by: %s", w);
 }
-static void fps_build(void)
+static void fps_draw(void)
 {
-    rec_build();
-    if (!g_uiov_show_fps) return;
     if (g_uiov_show_fps == 2) { hud_detail(); return; }
-    char t[32]; snprintf(t, sizeof t, "%.0f FPS", s_fps_val);
+    char t[64];
+    if (s_fg_valid) snprintf(t, sizeof t, "%.0f FPS   FG FPS %.0f", s_fps_val, s_fg_fps); else snprintf(t, sizeof t, "%.0f FPS", s_fps_val);
     const float sz = 26.0f, w = text_width(t, (int)strlen(t), sz);
     float bg[4], fg[4];
     if (s_menu_open && s_side > 0.0f) {   /* the settings panel is on the left: top right instead */
@@ -1662,6 +1698,17 @@ static void fps_build(void)
     rgba(bg, 0, 0, 0, 0.55f); rect(16.0f, 16.0f, 16.0f + w + 24.0f, 16.0f + 40.0f, bg, bg, 0);
     fps_col(fg);
     text_draw(t, (int)strlen(t), 28.0f, 16.0f + 20.0f - sz * 0.62f, sz, fg);
+}
+static void fps_build(void)
+{
+    rec_build();
+    if (!g_uiov_show_fps) return;
+    const unsigned first = s_nv;
+    fps_draw();
+    if (s_hud_k >= 0.995f) return;
+    /* PERF_OVERLAY_SCALE: everything drawn above shrinks towards the corner it sits in */
+    const float ax = s_menu_open && s_side > 0.0f ? s_vw - 16.0f : 16.0f, ay = 16.0f;
+    for (unsigned i = first; i < s_nv; i++) { s_v[i].x = ax + (s_v[i].x - ax) * s_hud_k; s_v[i].y = ay + (s_v[i].y - ay) * s_hud_k; }
 }
 static void uiov_draw_list(ID3D12GraphicsCommandList* cl, D3D12_CPU_DESCRIPTOR_HANDLE rtv, unsigned bbw, unsigned bbh);
 static void fps_only(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DESCRIPTOR_HANDLE rtv, unsigned bbw, unsigned bbh, DXGI_FORMAT rtfmt)
