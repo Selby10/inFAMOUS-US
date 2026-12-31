@@ -246,7 +246,7 @@ const DISPLAY: &[Row] = &[
         label: "Field of View",
         hint: "How much you see around Cole while you play and aim. Cutscenes keep their own. Wider costs a little CPU and GPU time.",
         vals: &["80", "85", "90", "95", "100", "105", "110", "115", "120", "125", "130", "135", "140"],
-        names: &["80%", "85%", "90%", "95%", "100% (original)", "105%", "110%", "115%", "120%", "125%", "130%", "135%", "140%"],
+        names: &["80%", "85%", "90%", "95%", "Original", "105%", "110%", "115%", "120%", "125%", "130%", "135%", "140%"],
         fallback: 4,
     },
     Row {

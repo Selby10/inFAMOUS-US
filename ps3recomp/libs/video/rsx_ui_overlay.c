@@ -642,7 +642,7 @@ static MItem s_mi[] = {
     { "PERF_OVERLAY_SCALE", "Performance Overlay Size", 0, 11, { "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100" },
                                                            { "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%" } },
     { "FIELD_OF_VIEW",   "Field of View",      0, 13, { "80", "85", "90", "95", "100", "105", "110", "115", "120", "125", "130", "135", "140" },
-                                                  { "80%", "85%", "90%", "95%", "100% (original)", "105%", "110%", "115%", "120%", "125%", "130%", "135%", "140%" } },   /* infamous-recomp/trainer.cpp */
+                                                  { "80%", "85%", "90%", "95%", "Original", "105%", "110%", "115%", "120%", "125%", "130%", "135%", "140%" } },   /* infamous-recomp/trainer.cpp */
     { "LOW_LATENCY",     "Low Latency",        0, 4, { "0", "1", "2", "3" }, { "Off", "On", "On + NVIDIA Reflex", "On + Reflex Boost" } },   /* rsx_reflex.h; the last two only where the driver has Reflex (menu_open) */
     { "MEM_FULL",        "Graphics Memory",    0, 2, { "0", "1" }, { "As Needed", "Reserved" } },   /* rsx_grow.h */
     { "KBM_GLYPHS",      "Button Prompts",     0, 3, { "1", "0", "2" }, { "Automatic", "Controller", "Keyboard & Mouse" } },
