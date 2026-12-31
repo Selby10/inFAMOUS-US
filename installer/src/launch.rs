@@ -242,6 +242,14 @@ const DISPLAY: &[Row] = &[
         fallback: 10,
     },
     Row {
+        key: "FIELD_OF_VIEW",
+        label: "Field of View",
+        hint: "How much you see around Cole while you play and aim. Cutscenes keep their own. Wider costs a little CPU and GPU time.",
+        vals: &["80", "85", "90", "95", "100", "105", "110", "115", "120", "125", "130", "135", "140"],
+        names: &["80%", "85%", "90%", "95%", "100% (original)", "105%", "110%", "115%", "120%", "125%", "130%", "135%", "140%"],
+        fallback: 4,
+    },
+    Row {
         key: "LOW_LATENCY",
         label: "Low Latency",
         hint: "Starts each frame as late as possible, so the picture follows the controller sooner. \
@@ -682,6 +690,7 @@ const INI_ORDER: &[&str] = &[
     "BACK_BUFFERS",
     "UI_FPS_CAP",
     "PERF_OVERLAY_SCALE",
+    "FIELD_OF_VIEW",
     "LOW_LATENCY",
     "MEM_FULL",
     "KBM_GLYPHS",

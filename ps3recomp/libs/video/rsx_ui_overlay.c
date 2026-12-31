@@ -641,6 +641,8 @@ static MItem s_mi[] = {
                                                      { "Off", "240 FPS", "200 FPS", "180 FPS", "165 FPS", "144 FPS", "120 FPS", "100 FPS", "90 FPS", "82 FPS", "72 FPS", "60 FPS", "50 FPS", "45 FPS", "40 FPS", "30 FPS" } },   /* v209b: Auto removed; local: 72..240 added, stays a < > row (mi_slider) */
     { "PERF_OVERLAY_SCALE", "Performance Overlay Size", 0, 11, { "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100" },
                                                            { "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%" } },
+    { "FIELD_OF_VIEW",   "Field of View",      0, 13, { "80", "85", "90", "95", "100", "105", "110", "115", "120", "125", "130", "135", "140" },
+                                                  { "80%", "85%", "90%", "95%", "100% (original)", "105%", "110%", "115%", "120%", "125%", "130%", "135%", "140%" } },   /* infamous-recomp/trainer.cpp */
     { "LOW_LATENCY",     "Low Latency",        0, 4, { "0", "1", "2", "3" }, { "Off", "On", "On + NVIDIA Reflex", "On + Reflex Boost" } },   /* rsx_reflex.h; the last two only where the driver has Reflex (menu_open) */
     { "MEM_FULL",        "Graphics Memory",    0, 2, { "0", "1" }, { "As Needed", "Reserved" } },   /* rsx_grow.h */
     { "KBM_GLYPHS",      "Button Prompts",     0, 3, { "1", "0", "2" }, { "Automatic", "Controller", "Keyboard & Mouse" } },
@@ -720,7 +722,7 @@ int rsx_reflex_available(void); extern volatile int g_set_reflex;
 static int mi_tab(int i)
 {
     const char* k = s_mi[i].key;
-    static const char* const video[] = { "FULLSCREEN", "RES_SCALE", "UPSCALER", "FSR_FG", "PRESENT_VSYNC", "BACK_BUFFERS", "UI_FPS_CAP", "PERF_OVERLAY_SCALE", "LOW_LATENCY", "MEM_FULL" };
+    static const char* const video[] = { "FULLSCREEN", "RES_SCALE", "UPSCALER", "FSR_FG", "PRESENT_VSYNC", "BACK_BUFFERS", "UI_FPS_CAP", "PERF_OVERLAY_SCALE", "FIELD_OF_VIEW", "LOW_LATENCY", "MEM_FULL" };
     if (i >= MOD_0) return *k ? TAB_MODS : -1;
     if (!strncmp(k, "PAD_", 4) || !strcmp(k, "KBM_GLYPHS")) return TAB_CONTROLS;
     for (int v = 0; v < (int)(sizeof video / sizeof video[0]); v++) if (!strcmp(k, video[v])) return TAB_VIDEO;
@@ -742,6 +744,7 @@ static const char* mi_help(int i)
         { "BACK_BUFFERS",    "Double can be a little more responsive with VSync on; triple is usually smoother." },
         { "UI_FPS_CAP",      "Highest frame rate. A limit saves power and heat." },
         { "PERF_OVERLAY_SCALE", "Size of the frame rate display (F1: simple, detailed, off)." },
+        { "FIELD_OF_VIEW",   "How much you see around Cole while you play and aim. Cutscenes keep their own. Wider costs a little CPU and GPU time." },
         { "LOW_LATENCY",     "Starts each frame as late as possible, so the picture follows the controller sooner. Helps most without a frame rate limit when the GPU is the bottleneck." },
         { "MEM_FULL",        "As Needed takes memory when a scene needs it; the first time in a heavy place that can stutter for a moment. Reserved takes enough for the heaviest places at once and keeps it." },
         { "FSR_FG",          "AMD frame generation: one made-up frame between two real ones." },
@@ -831,6 +834,7 @@ static void menu_apply(int i, HWND hwnd)
     else if (!strcmp(m->key, "CUTSCENE_SKIP")) g_ui_comic_skip = atoi(v);
     else if (!strcmp(m->key, "KBM_GLYPHS")) g_ui_kbm_glyphs = atoi(v);
     else if (!strcmp(m->key, "PERF_OVERLAY_SCALE")) s_hud_k = (float)atoi(v) * 0.01f;
+    else if (!strcmp(m->key, "FIELD_OF_VIEW")) { extern void infamous_fov_set(int pct); infamous_fov_set(atoi(v)); }
     else if (!strcmp(m->key, "PAD_RUMBLE")) cellPad_set_rumble_enabled(atoi(v) != 0);
     else if (!strcmp(m->key, "PAD_ICONS")) g_ui_pad_icons = m->cur;
     else if (!strcmp(m->key, "PAD_CROSS")) g_ui_pad_cross = atoi(v);
@@ -872,6 +876,7 @@ static int mi_default(int i)   /* the built-in default's index */
     const char* k = s_mi[i].key;
     if (!strcmp(k, "PAD_MOUSE_SPEED")) return 2;
     if (!strcmp(k, "PERF_OVERLAY_SCALE")) return s_mi[i].n - 1;   /* 100 % */
+    if (!strcmp(k, "FIELD_OF_VIEW")) return 4;   /* 100 % */
     if (!strcmp(k, "FULLSCREEN")) return 1;   /* local: fullscreen by default */
     if (!strcmp(k, "PAD_DZ_RIGHT") || !strcmp(k, "PAD_DZ_LEFT")) return 7;   /* 35 %, the game's own */
     if (!strcmp(k, "LOD_CLASS_SCALE")) return 2;   /* 1.5x, as the launcher sets it */

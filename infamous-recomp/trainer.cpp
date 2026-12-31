@@ -1102,6 +1102,104 @@ extern "C" void infamous_trainer_move_set(ppu_context* ctx)
     vr_set(ctx, 2, 0, s_mv_w[0]); vr_set(ctx, 2, 1, s_mv_w[1]);
 }
 
+/* ---- Field of View (FIELD_OF_VIEW, percent of the game's; live from the settings menu) -----------------------------
+ * The game's camera C: +0x294 vertical field of view (rad, 0.9 in free play), +0x29C aspect, +0x2A0 / +0x2A4 tan of
+ * the half angle across / up, +0x2C4 the field of view it moves to. func_00332740 (SetFov) writes the angle and the
+ * tangents, then calls vtable +0x58 (projection) and +0x5C (frustum). Only the
+ * tangents go into the picture and the culling. So the angle stays the game's own (its zoom steps, smoothing and
+ * detail distances do not change) and the tangents are made k times wider; aiming keeps the game's zoom ratio.
+ * Camera modes drive C (mode +0x108): the free and the aim camera are play, all others are scripted or cutscene
+ * cameras and keep the game's picture. */
+extern "C" void ppu_register_function(uint64_t addr, void (*fn)(ppu_context*));   /* ppu_loader.cpp */
+extern "C" void ps3_indirect_call(ppu_context* ctx);
+extern "C" void infamous_fov_set(int pct);
+namespace {
+void fov_drain(ppu_context* ctx) { while (g_trampoline_fn) { void (*f)(void*) = g_trampoline_fn; g_trampoline_fn = 0; f(ctx); } }
+constexpr uint32_t kFovAngle = 0x294u, kFovAspect = 0x29Cu, kFovTanX = 0x2A0u, kFovTanY = 0x2A4u;
+constexpr uint32_t kFnCamUpdate = PGM(0x00334EF0u), kFnCamUpdateThunk = PGM(0x004CC3E8u);
+struct CamMode { uint32_t addr, word; void (*fn)(ppu_context*); uint32_t cam; bool play; };
+const CamMode kCamModes[] = {                      /* word = first instruction, checked before hooking */
+    { PGM(0x00073AB8u), 0x38000760u, func_00073AB8, 0x108u, true  },   /* free camera */
+    { PGM(0x00085440u), 0x38000340u, func_00085440, 0x108u, true  },   /* aiming */
+    { PGM(0x000804B8u), 0x380003F0u, func_000804B8, 0x118u, false },
+    { PGM(0x0007F780u), 0xF821FF31u, func_0007F780, 0x108u, false },
+    { PGM(0x0007F4A0u), 0x380000B0u, func_0007F4A0, 0x108u, false },
+    { PGM(0x00082010u), 0xF821FF71u, func_00082010, 0x108u, false },
+    { PGM(0x00082CD0u), 0x38000190u, func_00082CD0, 0x108u, false },
+};
+std::atomic<int> g_fov_pct{-1};
+uint32_t  s_fov_cam = 0;        /* the camera the last mode drove (main thread, like the rest) */
+bool      s_fov_play = false;
+int       s_fov_scripted = 0;   /* scripted frames in a row: one alone is a hand-over, not a cutscene */
+float     s_fov_blend = 0.0f;   /* 0 = the game's picture, 1 = the setting */
+long long s_fov_t = 0;
+
+float fov_scale()
+{
+    int p = g_fov_pct.load(std::memory_order_relaxed);
+    if (p < 0) { const char* e = std::getenv("FIELD_OF_VIEW"); infamous_fov_set(e && *e ? std::atoi(e) : 100); p = g_fov_pct.load(std::memory_order_relaxed); }
+    return p == 100 ? 1.0f : std::tan(0.45f * (float)p * 0.01f) / std::tan(0.45f);
+}
+void fov_call_virtual(ppu_context* ctx) { ctx->ctr = (uint32_t)ctx->gpr[4]; ps3_indirect_call(ctx); }
+void fov_refresh(uint32_t cam)
+{
+    if (!heap_ptr(cam) || cam != s_fov_cam) return;
+    const long long t = now_ms(); const float dt = (float)(t - s_fov_t); s_fov_t = t;
+    if (s_fov_play) s_fov_blend = std::fmin(1.0f, s_fov_blend + std::fmin(dt, 50.0f) / 350.0f);   /* eases in after a cutscene */
+    else if (s_fov_scripted >= 2) s_fov_blend = 0.0f;
+    const float a = rdf(cam + kFovAngle), asp = rdf(cam + kFovAspect), cur = rdf(cam + kFovTanY);
+    if (!(a > 0.05f && a < 2.6f) || !(asp > 0.5f && asp < 8.0f) || !std::isfinite(cur)) return;
+    const float b = s_fov_blend * s_fov_blend * (3.0f - 2.0f * s_fov_blend);
+    const float ty = std::tan(a * 0.5f) * (1.0f + (fov_scale() - 1.0f) * b);
+    if (std::fabs(cur - ty) <= 1.0e-5f * ty) return;
+    const uint32_t vt = vm_read32(cam);
+    if (!vtable_ok(vt) || !data_ptr(vm_read32(vt + 0x58)) || !data_ptr(vm_read32(vt + 0x5C))) return;
+    wrf(cam + kFovTanY, ty); wrf(cam + kFovTanX, ty * asp);
+    for (uint32_t slot = 0x58; slot <= 0x5C; slot += 4) {   /* as SetFov does */
+        const uint32_t code = vm_read32(vm_read32(vt + slot));
+        guest_call(fov_call_virtual, code, cam, code);
+    }
+}
+template <int N> void fov_mode_hook(ppu_context* ctx)
+{
+    const CamMode& m = kCamModes[N];
+    const uint32_t mode = (uint32_t)ctx->gpr[3];
+    m.fn(ctx); fov_drain(ctx);
+    if (!heap_ptr(mode)) return;
+    const uint32_t cam = vm_read32(mode + m.cam);
+    if (!heap_ptr(cam)) return;
+    if (cam != s_fov_cam) { s_fov_cam = cam; s_fov_t = now_ms(); }
+    s_fov_play = m.play; s_fov_scripted = m.play ? 0 : s_fov_scripted + 1;
+    fov_refresh(cam);
+}
+void fov_update_hook(ppu_context* ctx)
+{
+    const uint32_t cam = (uint32_t)ctx->gpr[3];
+    func_00334EF0(ctx); fov_drain(ctx);
+    fov_refresh(cam);
+}
+void fov_update_thunk_hook(ppu_context* ctx)
+{
+    ctx->gpr[3] = (uint32_t)ctx->gpr[3] - 0x60u;
+    fov_update_hook(ctx);
+}
+void fov_install()
+{
+    bool ok = vm_read32(kFnCamUpdate) == 0x38000160u && vm_read32(kFnCamUpdateThunk) == 0x3863FFA0u;
+    for (const CamMode& m : kCamModes) ok = ok && vm_read32(m.addr) == m.word;
+    if (!ok) { std::fprintf(stderr, "[fov] NOT installed: this program's camera code differs\n"); return; }
+    static void (*const hook[])(ppu_context*) = { fov_mode_hook<0>, fov_mode_hook<1>, fov_mode_hook<2>, fov_mode_hook<3>,
+                                                  fov_mode_hook<4>, fov_mode_hook<5>, fov_mode_hook<6> };
+    static_assert(sizeof hook / sizeof hook[0] == sizeof kCamModes / sizeof kCamModes[0], "one hook per camera mode");
+    for (size_t i = 0; i < sizeof hook / sizeof hook[0]; ++i) ppu_register_function(kCamModes[i].addr, hook[i]);
+    ppu_register_function(kFnCamUpdate, fov_update_hook);
+    ppu_register_function(kFnCamUpdateThunk, fov_update_thunk_hook);
+    const float k = fov_scale();
+    std::fprintf(stderr, "[fov] field of view %d%% (picture x%.3f)\n", g_fov_pct.load(), k);
+}
+} // namespace
+extern "C" void infamous_fov_set(int pct) { g_fov_pct.store(pct < 70 ? 70 : pct > 150 ? 150 : pct, std::memory_order_relaxed); }
+
 /* ---- freeze hook: the game's per-entity update.  func_00274630(entity) and its this-adjust thunk
  * func_004BA678 (r3 = entity + 0x68) are re-registered; only virtual calls (bctrl, target in ctr) come through here.
  * Entity +0x7C = its character. */
@@ -1163,6 +1261,7 @@ extern "C" int infamous_trainer_anim_hook(uint32_t anim)
 
 extern "C" void infamous_trainer_install(void)
 {
+    fov_install();   /* not a cheat: also with TRAINER=0 */
     const char* e = std::getenv("TRAINER");
     if (e && *e == '0') { std::fprintf(stderr, "[TRAINER] off (TRAINER=0)\n"); return; }
     g_pad_title_tick_fn = trainer_tick;
