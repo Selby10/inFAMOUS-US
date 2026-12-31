@@ -134,6 +134,37 @@ void func_0012FD88_nat(ppu_context* ctx)
     } while (0);
     ctx->gpr[1] = sp; ctx->lr = lr0;
 }
+/* 003933F8 and 00393368: a mission script asks for all things of a kind (the second one: of those that belong to something). 00056810 and 00056758 behind
+ * them stop at 2048, the size of a list on their stack: enough for what eight blocks hold. With 16 there are more (3178 cars and wrecks on the way to Archer
+ * Square), and the blocks loaded last are left out. In the first mission the script then finds no car in the parking lot with the gun, takes the lot as
+ * swept clean and goes on without the shockwave. The same here with room for as many times more as there is room for blocks. */
+void func_003933F8(ppu_context*); void func_00393368(ppu_context*); void func_0004F510(ppu_context*); void func_000F0FA0(ppu_context*); void func_000F02B0(ppu_context*);
+void func_00297688(ppu_context*); void func_00296E98(ppu_context*); void func_00297200(ppu_context*);
+static void script_list(ppu_context* ctx, bool below)
+{
+    const uint32_t A = (uint32_t)ctx->gpr[4], cap = 0x800u * (uint32_t)s_bl_room / BL_GAME; const uint64_t sp = ctx->gpr[1], lr0 = ctx->lr;   /* A: +0 the list, +4 the kind, +8 of what */
+    if (!below && !(ctx->gpr[5] & 2)) vm_write32(A + 8, 0);
+    const uint32_t kind = rd32(A + 4), of = rd32(A + 8), F = (uint32_t)sp - (4 * cap + 0xA0), L = F + 0x70, B = rd32(rd32(PGM(0x78BFC0) - 0x7F3C) - 0x7F80);
+    vm_write64(F, sp); ctx->gpr[1] = F;
+    const uint64_t how = below ? 0 : gcall(ctx, func_0004F510, PGM(0x00056844), (uint64_t)(int64_t)(int32_t)of) | 0x400;
+    ctx->gpr[3] = B; ctx->gpr[4] = how; ctx->gpr[5] = (uint64_t)(int64_t)(int32_t)kind; ctx->gpr[6] = of; ctx->gpr[7] = cap; ctx->gpr[8] = L;
+    if (below) pcall(ctx, func_000F02B0, PGM(0x000567A4)); else pcall(ctx, func_000F0FA0, PGM(0x00056870));
+    int32_t n = (int32_t)ctx->gpr[3]; if (n > (int32_t)cap) n = (int32_t)cap;
+    static bool told; if (n > 0x800 && !told) { told = true; fprintf(stderr, "[BLOCKS] a script's list has %d things of kind %u, the game's own ends at 2048\n", n, kind); }
+    uint32_t now = 0; const uint32_t was = rd32(A);
+    if (n > 0) { now = gcall(ctx, func_003624D0, PGM(0x00056888), 0x10); ctx->gpr[6] = kind | 0x2000; gcall(ctx, func_00297688, PGM(0x000568A8), now, (uint64_t)n, L); }
+    ctx->gpr[1] = sp;
+    if (now) gcall(ctx, func_00296E98, PGM(0x00393460), now);
+    vm_write32(A, now); if (was) gcall(ctx, func_00297200, PGM(0x00393478), was);
+    ctx->lr = lr0;
+}
+static void script_all(ppu_context* ctx) { if (s_bl_room <= BL_GAME) func_003933F8(ctx); else script_list(ctx, false); }
+static void script_below(ppu_context* ctx) { if (s_bl_room <= BL_GAME) func_00393368(ctx); else script_list(ctx, true); }
+extern "C" void script_lists_init(void)   /* SCRIPT_LISTS=0 (test): the game's own */
+{
+    if (const char* e = getenv("SCRIPT_LISTS")) if (*e == '0') return;
+    ppu_register_function(PGM(0x3933F8), script_all); ppu_register_function(PGM(0x393368), script_below);
+}
 /* how many blocks from now on: what there is room for at most. For the settings menu and tests */
 extern "C" int blocks_set(int n) { n = n < BL_GAME ? BL_GAME : n > s_bl_room ? s_bl_room : n; g_block_n = n; return n; }
 extern "C" int blocks_room(void) { return s_bl_room; }

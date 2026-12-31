@@ -69,6 +69,7 @@ include = [
   "infamous-recomp/spu-images/",
   "infamous-recomp/assets/ui_font.bin",
   "infamous-recomp/assets/ui_font_preview.png",
+  "infamous-recomp/assets/ui_font_cyrillic.bin",
   "infamous-recomp/assets/kbm_icons.bin",
   "infamous-recomp/assets/kbm_prompts.bin",
   "infamous-recomp/assets/pad_icons.bin",
@@ -144,6 +145,7 @@ exclude = [
 # They are not in the patch set and not hash-checked; each player keeps what their pipeline made.
 loose = [
   "infamous-recomp/assets/ui_font_preview.png",
+  "infamous-recomp/assets/ui_font_cyrillic.bin",
   "infamous-recomp/assets/font_icons_l0.bin",
   "infamous-recomp/assets/kbm_icons.bin",
   "infamous-recomp/assets/kbm_prompts.bin",
@@ -302,6 +304,14 @@ cwd = "{port}/tools"
 run = ["{python}", "make_map_icons.py"]
 optional = true
 outputs = ["infamous-recomp/assets/map_icons.bin"]
+
+[[step]]
+id = "ui-font-cyrillic"
+title = "In-game dialog font: Cyrillic letters"
+cwd = "{port}"
+run = ["{python}", "tools/extract_ui_font.py", "russian"]
+optional = true
+outputs = ["infamous-recomp/assets/ui_font_cyrillic.bin"]
 
 [[step]]
 id = "kbm-prompts-xpp"

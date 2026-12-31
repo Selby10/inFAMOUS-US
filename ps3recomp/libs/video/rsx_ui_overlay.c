@@ -55,6 +55,7 @@ static unsigned s_aw, s_ah, s_nt, s_tline, s_ni, s_iline, s_wx, s_wy;
 static UGlyph*  s_gl;                    /* s_nt text glyphs then s_ni icon glyphs */
 static unsigned char* s_pix;             /* RGBA8 atlas (freed after upload) */
 
+static void font_cyrillic(const char* font);
 static int font_try(const char* path)
 {
     FILE* f = fopen(path, "rb");
@@ -75,7 +76,33 @@ static int font_try(const char* path)
     fclose(f);
     if (!ok) { free(s_gl); free(s_pix); s_gl = NULL; s_pix = NULL; return 0; }
     fprintf(stderr, "[uiov] dialog font loaded: %s (%u text + %u icon glyphs)\n", path, s_nt, s_ni);
+    font_cyrillic(path);
     return 1;
+}
+
+/* The Cyrillic letters (assets/ui_font_cyrillic.bin, made by extract_ui_font.py russian) go into the empty part of the
+ * atlas. Without the file they stay blank, as before. */
+static UGlyph s_cy[128]; static unsigned s_ncy;
+static void font_cyrillic(const char* font)
+{
+    char path[MAX_PATH + 80]; unsigned char magic[8]; unsigned h[4]; const size_t n = strlen(font);
+    if (n < 4 || n + 16 > sizeof path) return;
+    snprintf(path, sizeof path, "%.*s_cyrillic.bin", (int)(n - 4), font);
+    FILE* f = fopen(path, "rb"); if (!f) return;
+    int ok = fread(magic, 1, 8, f) == 8 && !memcmp(magic, "IFUIFNC1", 8) && fread(h, 4, 4, f) == 4 && h[0] <= 128 && h[1] == 512 && h[2] == 496 && h[3] == s_tline;
+    for (unsigned i = 0; ok && i < h[0]; i++) {
+        unsigned char r[20]; UGlyph* g = &s_cy[i]; ok = fread(r, 1, 20, f) == 20; if (!ok) break;
+        memcpy(&g->code, r, 4); memcpy(&g->x, r + 4, 16);
+        ok = g->x >= 512 && g->y >= 512 && g->w >= 0 && g->h >= 0 && g->x + g->w <= 1024 && g->y + g->h <= 1008;
+    }
+    unsigned char* a = ok ? (unsigned char*)malloc(512 * 496) : NULL;
+    ok = a && fread(a, 1, 512 * 496, f) == 512 * 496; fclose(f);
+    if (ok) {
+        for (int y = 0; y < 496; y++) for (int x = 0; x < 512; x++) if (a[y * 512 + x]) {
+            unsigned char* p = s_pix + ((size_t)(y + 512) * s_aw + x + 512) * 4; p[0] = p[1] = p[2] = 255; p[3] = a[y * 512 + x]; }
+        s_ncy = h[0];
+    }
+    free(a); fprintf(stderr, "[uiov] Cyrillic letters: %u%s\n", s_ncy, ok ? "" : " (the file is damaged)");
 }
 
 static int font_load(void)
@@ -101,6 +128,11 @@ static const UGlyph* glyph(unsigned code, int icon)
 {
     unsigned a = icon ? s_nt : 0, b = icon ? s_nt + s_ni : s_nt;
     for (unsigned i = a; i < b; i++) if (s_gl[i].code == code) return &s_gl[i];
+    if (!icon && code >= 0x400 && s_ncy) {
+        /* the game's font has none of these three: E and e without the dots, as the game writes them, and the small hard sign */
+        code = code == 0x401 ? 0x415 : code == 0x451 ? 0x435 : code == 0x42A ? 0x44A : code;
+        for (unsigned i = 0; i < s_ncy; i++) if (s_cy[i].code == code) return &s_cy[i];
+    }
     return NULL;
 }
 

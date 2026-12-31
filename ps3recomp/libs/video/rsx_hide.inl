@@ -5,7 +5,7 @@ ps3_hide_pic* volatile g_hide_pic = nullptr;
 volatile int g_hide_on = 0, g_hide_rest = 0;   /* rest: the card is the limit, less work for the CPU would not help (rsx_hide_load) */
 int g_hide_check = 0; volatile int g_hide_mode = 0;
 volatile long g_hide_st[8], g_hide_kind[4], g_hide_old[4];
-ps3_hide_pic g_hide_hist[HIDE_HIST]; ps3_hide_key g_hide_key[HIDE_HIST]; volatile int g_hide_hist_on = 0;       /* HIDE_KEEP=0: no kept pictures */
+ps3_hide_pic g_hide_hist[HIDE_HIST]; ps3_hide_key g_hide_key[HIDE_HIST]; alignas(64) ps3_hide_seen g_hide_seen[HIDE_LINES][4]; volatile int g_hide_hist_on = 0;       /* HIDE_KEEP=0: no kept pictures */
 uint32_t ps3_hide_ms(void) { return GetTickCount() | 1u; }
 int g_hide_glass = 0;                        /* 1 = the coming first pane of glass wants rsx_hide_glass */
 extern volatile int g_lab_sw;

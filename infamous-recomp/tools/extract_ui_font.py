@@ -12,6 +12,11 @@ then (n_text + n_icon) x {u32 code, i16 x, y, w, h, xoff, yoff, adv, 0}, then W*
 Text glyphs live at (0,0) as white+coverage alpha, icons at (0,512) as RGBA, an 8x8 white block at (1008,1008).
 
 usage: python extract_ui_font.py [language=english]   (run from infamous-recomp/)
+
+With "russian": assets/ui_font_cyrillic.bin instead, the letters of font_main_cyrillic that font_main_latin lacks.
+A file of its own: ui_font.bin is checked against the lock files in installer/ and stays as it is. rsx_ui_overlay.c puts these
+letters into the empty part of the atlas, x 512..1023, y 512..1007. Output (little-endian): "IFUIFNC1", u32 n, W, H, line, then
+n x {u32 code, i16 x, y, w, h, xoff, yoff, adv, 0} with x, y in the whole atlas, then W*H bytes of coverage.
 """
 import os, sys, struct, numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -71,6 +76,24 @@ def dxt5(off, W, H):
                 y, x = divmod(i, 4)
                 out[by*4+y, bx*4+x, :3] = C[(ci >> (2*i)) & 3]; out[by*4+y, bx*4+x, 3] = al[(ab >> (3*i)) & 7]
     return out[::-1]
+
+def coverage(off, W, H):
+    t = unswizzle_argb(off, W, H)
+    return t[..., 3] if t[..., 3].mean() > t[..., 0].mean() else t[..., 0]
+
+if lang == 'russian':
+    names = [l.strip().lower() for l in open(os.path.join(USR, 'cache', 'oid_manifest.txt'), encoding='latin-1')]   # oid = line - 1; the discs differ
+    tex = names.index('font_main_cyrillic_00.dds'); line, gl = find_font(tex); w, h, off, fmt = find_tex(tex)
+    assert fmt == 0x85, 'unexpected texture format'
+    cov = coverage(off, w, h); W, H = 512, 496; page = np.zeros((H, W), np.uint8); recs = []; x = y = 4; row = 0
+    for c, gx, gy, gw, gh, xo, yo, adv, z, pg in sorted((g for g in gl if g[0] >= 0x400 and g[0] < 0x500 or g[0] == 0x2116), key=lambda g: -g[4]):
+        if x + gw + 4 > W: x = 4; y += row + 4; row = 0
+        assert y + gh + 4 <= H, 'the letters do not fit'
+        page[y:y+gh, x:x+gw] = cov[gy:gy+gh, gx:gx+gw]
+        recs.append(struct.pack('<Ihhhhhhhh', c, x + 512, y + 512, gw, gh, xo, yo, adv, 0)); x += gw + 4; row = max(row, gh)
+    out = os.path.join(ROOT, 'assets', 'ui_font_cyrillic.bin'); os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, 'wb') as f: f.write(b'IFUIFNC1' + struct.pack('<4I', len(recs), W, H, line) + b''.join(recs) + page.tobytes())
+    print('wrote', out, os.path.getsize(out), 'bytes,', len(recs), 'letters'); sys.exit(0)
 
 TXT_TEX, ICO_TEX = 120626, 120625     # font_main_latin_00.dds, font_icons_00.dds (oid = manifest line - 1)
 tl, tg = find_font(TXT_TEX); il, ig = find_font(ICO_TEX)
