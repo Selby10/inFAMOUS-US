@@ -1117,6 +1117,8 @@ namespace {
 void fov_drain(ppu_context* ctx) { while (g_trampoline_fn) { void (*f)(void*) = g_trampoline_fn; g_trampoline_fn = 0; f(ctx); } }
 constexpr uint32_t kFovAngle = 0x294u, kFovAspect = 0x29Cu, kFovTanX = 0x2A0u, kFovTanY = 0x2A4u;
 constexpr uint32_t kFnCamUpdate = PGM(0x00334EF0u), kFnCamUpdateThunk = PGM(0x004CC3E8u);
+/* the camera and its modes are fixed objects of the program (0x008F8ED0 on the European disc), not on the heap */
+inline bool fov_obj(uint32_t p) { return p >= 0x00720000u && p < 0xC0000000u && (p & 3u) == 0; }
 struct CamMode { uint32_t addr, word; void (*fn)(ppu_context*); uint32_t cam; bool play; };
 const CamMode kCamModes[] = {                      /* word = first instruction, checked before hooking */
     { PGM(0x00073AB8u), 0x38000760u, func_00073AB8, 0x108u, true  },   /* free camera */
@@ -1143,7 +1145,7 @@ float fov_scale()
 void fov_call_virtual(ppu_context* ctx) { ctx->ctr = (uint32_t)ctx->gpr[4]; ps3_indirect_call(ctx); }
 void fov_refresh(uint32_t cam)
 {
-    if (!heap_ptr(cam) || cam != s_fov_cam) return;
+    if (!fov_obj(cam) || cam != s_fov_cam) return;
     const long long t = now_ms(); const float dt = (float)(t - s_fov_t); s_fov_t = t;
     if (s_fov_play) s_fov_blend = std::fmin(1.0f, s_fov_blend + std::fmin(dt, 50.0f) / 350.0f);   /* eases in after a cutscene */
     else if (s_fov_scripted >= 2) s_fov_blend = 0.0f;
@@ -1159,15 +1161,19 @@ void fov_refresh(uint32_t cam)
         const uint32_t code = vm_read32(vm_read32(vt + slot));
         guest_call(fov_call_virtual, code, cam, code);
     }
+    static int logs = 0;   /* the first changes, then one line per setting */
+    static int s_pct = 0; const int pct = g_fov_pct.load(std::memory_order_relaxed);
+    if (logs < 4 || pct != s_pct) { logs++; s_pct = pct;
+        std::fprintf(stderr, "[fov] camera %08X: %.1f -> %.1f degrees high (%d%%, %s)\n", cam, a * 57.29578f, 2.0f * std::atan(ty) * 57.29578f, pct, s_fov_play ? "play" : "scripted"); }
 }
 template <int N> void fov_mode_hook(ppu_context* ctx)
 {
     const CamMode& m = kCamModes[N];
     const uint32_t mode = (uint32_t)ctx->gpr[3];
     m.fn(ctx); fov_drain(ctx);
-    if (!heap_ptr(mode)) return;
+    if (!fov_obj(mode)) return;
     const uint32_t cam = vm_read32(mode + m.cam);
-    if (!heap_ptr(cam)) return;
+    if (!fov_obj(cam)) return;
     if (cam != s_fov_cam) { s_fov_cam = cam; s_fov_t = now_ms(); }
     s_fov_play = m.play; s_fov_scripted = m.play ? 0 : s_fov_scripted + 1;
     fov_refresh(cam);
