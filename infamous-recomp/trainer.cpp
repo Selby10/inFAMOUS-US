@@ -1187,11 +1187,13 @@ void fov_refresh(uint32_t cam)
  * frustum worked out (vtable +0x5C, func_00334AD8). The free camera gives its own m after everything the game does with C, and puts
  * the game's back before the game goes on with it, so its camera carries on behind Cole as if nothing happened. Cole gets a pad
  * with nothing pressed meanwhile (cellPad.c) and keeps his health. */
-struct ps3_freecam_in { float mx, my, mz, lx, ly, px, py, speed, zoom, roll; unsigned pressed; };   /* move right / ahead / up, look right / up (-1..1), mouse counts, zoom steps, tilt; the same in cellPad.c */
+struct ps3_freecam_in { float mx, my, mz, lx, ly, px, py, speed, zoom, roll; unsigned pressed, held; };   /* move right / ahead / up, look right / up (-1..1), mouse counts, zoom steps, tilt; the same in cellPad.c */
 enum { FCK_TOGGLE = 1, FCK_FREEZE = 2, FCK_NEXT = 4, FCK_PREV = 8, FCK_MORE = 16, FCK_LESS = 32, FCK_FRAME = 64, FCK_VIGNETTE = 128,
        FCK_COLE = 256, FCK_SHOT = 512, FCK_RESET = 1024, FCK_PANEL = 2048, FCK_LEAVE = 4096 };   /* cellPad.c */
 /* rsx_photo.h: looks, frames, saving; rsx_ui_overlay.c: the panel */
 extern "C" volatile int g_photo_look, g_photo_amount, g_photo_frame, g_photo_vignette; extern "C" volatile long g_photo_shot;
+extern "C" volatile int g_photo_item; enum { PHI_FILTER, PHI_STRENGTH, PHI_FRAME, PHI_VIGNETTE, PHI_ZOOM, PHI_TILT, PHI_TIME, PHI_COLE, PHI_N };   /* the panel, left to right; rsx_ui_overlay.c */
+extern "C" volatile int g_photo_tilt;
 extern "C" const int k_photo_looks_n, k_photo_frames_n;
 extern "C" volatile int g_photo_panel, g_photo_frozen, g_photo_zoom, g_photo_cole;
 extern "C" void ps3_pad_freecam(ps3_freecam_in* o);
@@ -1305,14 +1307,25 @@ void fc_frame(uint32_t cam)
     if ((g_fc_req.exchange(0) + (in.pressed & FCK_TOGGLE ? 1 : 0)) & 1) { if (s_fc.cam) { fc_stop(cam); return; } if (!g_uiov_paused_fn || !g_uiov_paused_fn()) fc_start(cam); return; }
     if (!s_fc.cam) return;
     if (cam != s_fc.cam) { fc_stop(0); return; }   /* another camera: a new area or save was loaded */
-    const unsigned k = in.pressed;
+    unsigned k = in.pressed; int step = (k & FCK_MORE ? 1 : 0) - (k & FCK_LESS ? 1 : 0);   /* left / right: which one, up / down: change it */
+    if (k & (FCK_NEXT | FCK_PREV)) { g_photo_item = (g_photo_item + (k & FCK_NEXT ? 1 : PHI_N - 1)) % PHI_N; g_photo_panel = 1; }
+    const int hold = (in.held & FCK_MORE ? 1 : 0) - (in.held & FCK_LESS ? 1 : 0);
+    static long long s_held = 0, s_rep = 0;
+    { const long long n = now_ms(); if (!hold) s_held = 0; else if (!s_held) s_held = s_rep = n;
+      if (hold && g_photo_item == PHI_STRENGTH && !step && n - s_held > 350 && n - s_rep > 70) { step = hold; s_rep = n; } }
+    if (step) switch (g_photo_item) {
+    case PHI_FILTER:   g_photo_look = (g_photo_look + k_photo_looks_n + step) % k_photo_looks_n; break;
+    case PHI_STRENGTH: g_photo_amount = std::max(0, std::min(100, g_photo_amount + 5 * step)); break;
+    case PHI_FRAME:    g_photo_frame = (g_photo_frame + k_photo_frames_n + step) % k_photo_frames_n; break;
+    case PHI_VIGNETTE: g_photo_vignette = (g_photo_vignette + 3 + step) % 3; break;
+    case PHI_TIME:     k ^= FCK_FREEZE; break;
+    case PHI_COLE:     k ^= FCK_COLE; break;
+    }
+    if (hold && g_photo_item == PHI_ZOOM) in.zoom += 0.12f * (float)hold;
+    if (hold && g_photo_item == PHI_TILT) in.roll += (float)hold * 0.6f;
     if (k & FCK_FREEZE) fc_freeze(s_fc_ch < 0);
     else if (s_fc_ch >= 0 && vm_read32(kSimFactor + 4u * s_fc_ch) != 0) { s_fc_ch = -1; g_photo_frozen = 0; }   /* the game put all its factors back */
     if (k & FCK_COLE) fc_cole(!s_fc_hid);
-    if (k & FCK_NEXT) g_photo_look = (g_photo_look + 1) % k_photo_looks_n;
-    if (k & FCK_PREV) g_photo_look = (g_photo_look + k_photo_looks_n - 1) % k_photo_looks_n;
-    if (k & FCK_MORE) g_photo_amount = std::min(100, g_photo_amount + 10);
-    if (k & FCK_LESS) g_photo_amount = std::max(10, g_photo_amount - 10);
     if (k & FCK_FRAME) g_photo_frame = (g_photo_frame + 1) % k_photo_frames_n;
     if (k & FCK_VIGNETTE) g_photo_vignette = (g_photo_vignette + 1) % 3;
     if (k & FCK_RESET) fc_reset_look();
@@ -1322,6 +1335,7 @@ void fc_frame(uint32_t cam)
     if (in.zoom != 0.0f) s_fc.zoom = std::fmax(0.12f, std::fmin(1.8f, s_fc.zoom * std::pow(0.9f, in.zoom)));
     g_photo_zoom = (int)(100.0f / s_fc.zoom + 0.5f);
     s_fc.roll = std::fmax(-1.5708f, std::fmin(1.5708f, s_fc.roll - in.roll * 0.8f * dt));
+    g_photo_tilt = (int)std::lround(s_fc.roll * -57.29578f);
     const float fine = std::fmin(1.0f, s_fc.zoom);   /* zoomed in, the hand turns less */
     s_fc.yaw = std::remainder(s_fc.yaw - (in.lx * 2.4f * dt + in.px * 0.0016f) * fine, 6.2831853f);
     s_fc.pitch = std::fmax(-1.55f, std::fmin(1.55f, s_fc.pitch + (in.ly * 1.8f * dt - in.py * 0.0016f) * fine));

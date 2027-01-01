@@ -616,6 +616,10 @@ volatile int g_ui_comic_skip = 0, g_skip_state = 0;
 volatile unsigned long long g_skip_t = 0, g_skip_seen = 0, g_skip_hint_t = 0;
 volatile float g_skip_hold = 0.0f;
 extern volatile float g_audio_fade;   /* cellAudio.c */
+extern volatile int g_ui_uw_hud;   /* rsx_ultrawide.h: -1 = env, 0 stretched, 1 in the middle, 2 screen edges */
+extern volatile int g_ui_mouse_map;   /* cellPad.c: per cent, 0 = env */
+static volatile int g_ui_test_keys = -1;
+int ps3_test_keys(void) { static int env = -1; if (env < 0) { const char* e = getenv("TEST_KEYS"); env = e && *e == '1'; } return g_ui_test_keys >= 0 ? g_ui_test_keys : env; }
 volatile int g_ui_fps_cap = -2;      /* -2 not set (launcher F7 behaviour), 0 off, 1 auto (v209), else fps -- infamous_clock_probe.h */
 volatile int g_ui_kbm_glyphs = -1;   /* -1 env, 0 controller, 1 auto, 2 keyboard/mouse -- rsx_d3d12_backend.c */
 volatile int g_ui_pad_icons = -1;    /* local: -1 env, 0 automatic, 1 the game's own, 2.. a set -- rsx_padicons.h */
@@ -657,6 +661,8 @@ static float s_hud_k = 1.0f;                    /* PERF_OVERLAY_SCALE: size of t
 static MItem s_mi[] = {
     { "FULLSCREEN",      "Display Mode",       0, 2, { "0", "1" }, { "Windowed", "Fullscreen" } },
     { "RES_SCALE",       "Resolution",         0, 5, { "1", "1.5", "2", "2.5", "3" }, { "720p", "1080p", "1440p", "1800p", "2160p (4K)" } },
+    { "ASPECT_RATIO",    "Aspect Ratio",       1, 7, { "5:4", "4:3", "3:2", "16:10", "16:9", "21:9", "32:9" }, { "5:4", "4:3", "3:2", "16:10", "16:9 (original)", "21:9", "32:9" } },   /* from Restrike; rsx_ultrawide.h */
+    { "UW_HUD",          "HUD Position",       0, 3, { "1", "2", "0" }, { "Centred", "Screen Edges", "Stretched" } },
     /* v243K (from PR #25): DLSS / FSR upscaling and FSR frame generation -- rows exist only in a build made with the
      * NVIDIA DLSS SDK (PS3RECOMP_NGX) and/or the AMD FSR SDK (PS3RECOMP_FFX); rsx_dlss.cpp reads UPSCALER / FSR_FG. */
 #if defined(PS3RECOMP_NGX) && defined(PS3RECOMP_FFX)
@@ -688,13 +694,14 @@ static MItem s_mi[] = {
     { "KBM_GLYPHS",      "Button Prompts",     0, 3, { "1", "0", "2" }, { "Automatic", "Controller", "Keyboard & Mouse" } },
     /* local: our own button icons (rsx_padicons.h, tools/make_pad_icons.py), order = PAD_KIND_* in pad_sdl3.h */
     { "PAD_ICONS",       "Controller Icons",   0, 9, { "auto", "original", "ds3", "ds4", "ds5", "x360", "xone", "xser", "swpro" },
-                                                     { "Automatic", "Original (PS3)", "DualShock 3", "DualShock 4", "DualSense", "Xbox 360", "Xbox One", "Xbox Series", "Switch Pro" } },
+                                                     { "Automatic", "Original (low resolution)", "DualShock 3", "DualShock 4", "DualSense", "Xbox 360", "Xbox One", "Xbox Series", "Switch Pro" } },
     { "PAD_CROSS",       "Black Cross Behind Buttons", 0, 2, { "0", "1" }, { "Hidden", "Shown (original)" } },
     { "PAD_RUMBLE",      "Controller Vibration", 0, 2, { "1", "0" }, { "On", "Off" } },
     /* from Restrike by Drakfix: the mouse turns the camera itself (cellPad.c, mouse_look.h) */
     { "PAD_MOUSE_NATIVE", "Mouse Look",        0, 2, { "1", "0" }, { "Native", "Stick" } },
     { "PAD_MOUSE_LOOK",  "Mouse Speed",        0, 24, MOUSE24 },
     { "PAD_MOUSE_AIM",   "Aim Mouse Speed",    0, 24, MOUSE24 },
+    { "PAD_MOUSE_MAP",   "Map Mouse Speed",    0, 24, MOUSE24 },
     { "PAD_MOUSE_INVERT_Y", "Invert Mouse Y",  0, 2, { "0", "1" }, { "Off", "On" } },
     { "PAD_MOUSE_FOLLOW", "Camera Follows Cole", 0, 2, { "1", "0" }, { "On (original)", "Off" } },
     { "PAD_RUN_DEFAULT", "Default Movement (Keyboard)", 0, 2, { "0", "1" }, { "Walk (Shift: Run)", "Run (Shift: Walk)" } },
@@ -717,6 +724,7 @@ static MItem s_mi[] = {
     /* the port's detail distances, so far only launcher variables */
     { "LOD_CLASS_SCALE", "Detail Distance",    0, 6, { "1", "1.25", "1.5", "2", "2.5", "3" }, { "Original", "1.25x", "1.5x (default)", "2x", "2.5x", "3x" } },
     { "BLOCK_SLOTS",     "Detailed City Blocks", 0, 4, { "8", "10", "12", "16" }, { "8 (original)", "10", "12", "16" } },
+    { "TEST_KEYS",       "Test Keys (F3 to F9)", 0, 2, { "0", "1" }, { "Off", "On" } },
 #ifdef PS3RECOMP_DLSS
     { "MAP_ICONS",       "Map Icons",          0, 2, { "1", "0" }, { "Redrawn", "Original" } },   /* rsx_padicons.h */
     { "TV_PIP",          "TV Broadcasts",      0, 2, { "1", "0" }, { "Top Right Corner", "Only on TVs (original)" } },   /* rsx_tvpip.h */
@@ -772,7 +780,7 @@ int rsx_reflex_available(void); extern volatile int g_set_reflex;
 static int mi_tab(int i)
 {
     const char* k = s_mi[i].key;
-    static const char* const video[] = { "FULLSCREEN", "RES_SCALE", "UPSCALER", "FSR_FG", "PRESENT_VSYNC", "BACK_BUFFERS", "UI_FPS_CAP", "PERF_OVERLAY_SCALE", "FIELD_OF_VIEW", "LOW_LATENCY", "MEM_FULL" };
+    static const char* const video[] = { "FULLSCREEN", "RES_SCALE", "ASPECT_RATIO", "UW_HUD", "UPSCALER", "FSR_FG", "PRESENT_VSYNC", "BACK_BUFFERS", "UI_FPS_CAP", "PERF_OVERLAY_SCALE", "FIELD_OF_VIEW", "LOW_LATENCY", "MEM_FULL" };
     if (i >= MOD_0) return *k ? TAB_MODS : -1;
     if (!strncmp(k, "PAD_", 4) || !strcmp(k, "KBM_GLYPHS")) return TAB_CONTROLS;
     for (int v = 0; v < (int)(sizeof video / sizeof video[0]); v++) if (!strcmp(k, video[v])) return TAB_VIDEO;
@@ -789,6 +797,8 @@ static const char* mi_help(int i)
 {
     static const char* const h[][2] = {
         { "RES_SCALE",       "Output size of the picture. Costs GPU time only." },
+        { "ASPECT_RATIO",    "The shape of your screen. Wider shows more at the sides, 16:10 and higher more above and below. On a screen of another shape you get black bars." },
+        { "UW_HUD",          "Where health, map and texts go when Aspect Ratio is not 16:9." },
         { "UPSCALER",        "Renders smaller and rebuilds the full picture. DLAA, Native AA and DLSS / FSR also smooth edges." },
         { "PRESENT_VSYNC",   "Waits for the screen: no torn pictures, but never faster than its refresh rate." },
         { "BACK_BUFFERS",    "Double can be a little more responsive with VSync on; triple is usually smoother." },
@@ -817,9 +827,11 @@ static const char* mi_help(int i)
         { "CAR_PARK_SCALE",  "How far away parked cars appear and vanish." },
         { "ANIM_LOD",        "Every 2nd Frame: simple characters move at half the frame rate. Saves CPU time." },
         { "KBM_GLYPHS",      "Which buttons the game's prompts show. Automatic follows what you used last." },
+        { "PAD_MOUSE_MAP",   "How far the big map moves with the mouse. 100% moves it about as far as the hand." },
+        { "TEST_KEYS",       "F3 to F9 capture frames and switch parts of the picture off, for finding faults. Captures take hundreds of MB on your disk. Leave this off to play." },
         { "PAD_RUMBLE",      "Lets the controller vibrate during the game." },
         { "PAD_ICONS",       "The look of the controller buttons. Automatic follows the controller in use. Drawn for this version, not official icons. Button mods (Mods tab) are prioritized." },
-        { "PAD_CROSS",       "The faint black cross behind the four buttons while you play. Always shown with the Original (PS3) icons." },
+        { "PAD_CROSS",       "The faint black cross behind the four buttons while you play. Always shown with the Original icons." },
         { "JUMP_HZ",         "How often the game looks for something to grab or land on while Cole is in the air. Fewer searches save CPU time in jumps. The PS3 did it about 30 times a second." },
         { "ADAPT_LOD",       "Brings the detail distance down towards the original while the game runs below 60 FPS." },
     };
@@ -898,6 +910,8 @@ static void menu_apply(int i, HWND hwnd)
     else if (!strcmp(m->key, "PAD_MOUSE_NATIVE")) g_ui_mouse_native = atoi(v);
     else if (!strcmp(m->key, "PAD_MOUSE_LOOK")) g_ui_mouse_look = atoi(v);
     else if (!strcmp(m->key, "PAD_MOUSE_AIM")) g_ui_mouse_aim = atoi(v);
+    else if (!strcmp(m->key, "PAD_MOUSE_MAP")) g_ui_mouse_map = atoi(v);
+    else if (!strcmp(m->key, "TEST_KEYS")) g_ui_test_keys = atoi(v);
     else if (!strcmp(m->key, "PAD_MOUSE_INVERT_Y")) g_ui_mouse_invert_y = atoi(v);
     else if (!strcmp(m->key, "PAD_MOUSE_FOLLOW")) g_ui_mouse_follow = atoi(v);
     else if (!strcmp(m->key, "PAD_RUN_DEFAULT")) g_ui_run_default = atoi(v);
@@ -934,7 +948,7 @@ static void menu_save(void)
 static int mi_default(int i)   /* the built-in default's index */
 {
     const char* k = s_mi[i].key;
-    if (!strcmp(k, "PAD_MOUSE_LOOK") || !strcmp(k, "PAD_MOUSE_AIM")) return 11;   /* 100 % */
+    if (!strcmp(k, "PAD_MOUSE_LOOK") || !strcmp(k, "PAD_MOUSE_AIM") || !strcmp(k, "PAD_MOUSE_MAP")) return 11;   /* 100 % */
     if (!strcmp(k, "PERF_OVERLAY_SCALE")) return s_mi[i].n - 1;   /* 100 % */
     if (!strcmp(k, "FIELD_OF_VIEW")) return 4;   /* 100 % */
     if (!strcmp(k, "FULLSCREEN")) return 1;   /* local: fullscreen by default */
@@ -1188,6 +1202,8 @@ volatile int g_photo_panel = 1, g_photo_frozen = 0, g_photo_zoom = 100, g_photo_
 extern volatile int g_input_kbm;   /* cellPad.c: 0 = a controller was used last */
 static int ui_pad_in_use(void) { return g_input_kbm == 0; }
 static int photo_shown(void) { return g_freecam_on && (g_photo_panel || GetTickCount64() - g_photo_said_ms < 4000); }
+extern int ps3_ui_pointer(void);   /* cellPad.c: a page of the game with a pointer */
+extern volatile int g_photo_item; volatile int g_photo_tilt = 0;
 static void build_photo(void)
 {
     static const float BLUE[3] = { 0.36f, 0.72f, 1.0f };
@@ -1197,19 +1213,25 @@ static void build_photo(void)
     if (!g_photo_panel) return;
     const int pad = ui_pad_in_use(); const float y = UIOV_VW_H - 92.0f;
     rect(0, y - 26.0f, s_vw, y, c0, bg, 0); rect(0, y, s_vw, UIOV_VW_H, bg, bg, 0); rect(0, y, s_vw, y + 1.5f, bl, bl, 0);
-    char v[6][40]; static const char* const vg[] = { "Off", "Soft", "Strong" };
-    snprintf(v[0], 40, g_photo_look ? "%s  %d%%" : "%s", k_photo_looks[g_photo_look], g_photo_amount); snprintf(v[1], 40, "%s", k_photo_frames[g_photo_frame]); snprintf(v[2], 40, "%s", vg[g_photo_vignette]);
-    snprintf(v[3], 40, "%.1fx", g_photo_zoom * 0.01); snprintf(v[4], 40, "%s", g_photo_frozen ? "Stopped" : "Running"); snprintf(v[5], 40, "%s", g_photo_cole ? "Hidden" : "Shown");
-    static const char* const nm[6] = { "Filter", "Frame", "Vignette", "Zoom", "Time", "Cole" };
-    static const char* const kk[6] = { "Left / Right, Up / Down", "B", "V", "Wheel", "P", "H" };
-    static const char* const kp[6] = { "D-pad Left / Right", "Select", "", "D-pad Up / Down", "Square", "" };
-    const float m = s_vw * 0.04f, cw = (s_vw - 2.0f * m) / 6.6f; float x = m;
-    for (int i = 0; i < 6; i++) { const char* const k = pad ? kp[i] : kk[i];
-        text_draw(nm[i], (int)strlen(nm[i]), x, y + 9.0f, 13.0f, gr); text_draw(k, (int)strlen(k), x + text_width(nm[i], (int)strlen(nm[i]), 13.0f) + 8.0f, y + 9.0f, 13.0f, bl);
-        text_draw(v[i], (int)strlen(v[i]), x, y + 25.0f, 19.0f, wt); x += i ? cw : cw * 1.6f; }
+    enum { N = 8 };   /* PHI_* in trainer.cpp */
+    char v[N][40]; static const char* const vg[] = { "Off", "Soft", "Strong" };
+    snprintf(v[0], 40, "%s", k_photo_looks[g_photo_look]); if (g_photo_look) snprintf(v[1], 40, "%d%%", g_photo_amount); else snprintf(v[1], 40, "-");
+    snprintf(v[2], 40, "%s", k_photo_frames[g_photo_frame]); snprintf(v[3], 40, "%s", vg[g_photo_vignette]); snprintf(v[4], 40, "%.1fx", g_photo_zoom * 0.01); snprintf(v[5], 40, "%d deg", g_photo_tilt);
+    snprintf(v[6], 40, "%s", g_photo_frozen ? "Stopped" : "Running"); snprintf(v[7], 40, "%s", g_photo_cole ? "Hidden" : "Shown");
+    static const char* const nm[N] = { "Filter", "Filter Strength", "Frame", "Vignette", "Zoom", "Tilt", "Time", "Cole" };
+    static const char* const kk[N] = { "", "", "B", "V", "Wheel", "Z / X", "P", "H" };   /* the keys that go there directly */
+    static const char* const kp[N] = { "", "", "Select", "", "", "", "Square", "" };
+    static const float wd[N] = { 1.25f, 1.2f, 1.15f, 0.9f, 0.9f, 0.8f, 0.9f, 0.8f };
+    const float m = s_vw * 0.03f; float sum = 0.0f, x = m; for (int i = 0; i < N; i++) sum += wd[i];
+    for (int i = 0; i < N; i++) { const char* const k = pad ? kp[i] : kk[i]; const float cw = (s_vw - 2.0f * m) * wd[i] / sum; const int on = i == g_photo_item;
+        if (on) { float hl[4]; rgba(hl, BLUE[0], BLUE[1], BLUE[2], 0.20f); rect(x - 10.0f, y + 4.0f, x + cw - 14.0f, y + 53.0f, hl, hl, 0); rect(x - 10.0f, y + 51.0f, x + cw - 14.0f, y + 53.0f, bl, bl, 0); }
+        text_draw(nm[i], (int)strlen(nm[i]), x, y + 8.0f, 13.0f, on ? wt : gr); if (*k) text_draw(k, (int)strlen(k), x + text_width(nm[i], (int)strlen(nm[i]), 13.0f) + 8.0f, y + 8.0f, 13.0f, bl);
+        text_draw(v[i], (int)strlen(v[i]), x, y + 24.0f, 19.0f, on ? bl : wt); x += cw; }
+    char pick[160]; snprintf(pick, sizeof pick, pad ? "D-pad Left / Right: choose     D-pad Up / Down: change %s" : "Left / Right arrows: choose     Up / Down arrows: change %s", nm[g_photo_item & 7]);
+    const float pw = text_width(pick, (int)strlen(pick), 15.0f); text_draw(pick, (int)strlen(pick), (s_vw - pw) * 0.5f, y - 22.0f, 15.0f, wt);
     const char* const h = pad ? "Cross take picture    Sticks move and look    L1 / R1 down, up    L2 / R2 slow, fast    Triangle hide this    Circle leave"
-                              : "Enter take picture    W A S D move    Q / E down, up    Shift / Ctrl fast, slow    Z / X tilt    R reset    Tab hide this    F2 or Esc leave";
-    text_draw(h, (int)strlen(h), (s_vw - text_width(h, (int)strlen(h), 14.0f)) * 0.5f, y + 60.0f, 14.0f, gr);
+                              : "Enter take picture    W A S D move    Q / E down, up    Shift / Ctrl fast, slow    R reset    Tab hide this    F2 or Esc leave";
+    text_draw(h, (int)strlen(h), (s_vw - text_width(h, (int)strlen(h), 14.0f)) * 0.5f, y + 63.0f, 14.0f, gr);
 }
 /* v238 PAUSE WATERMARK: faint centred title in the pause screen's empty top black bar (the game draws nothing there).
  * UI_WATERMARK=<text> overrides it, UI_WATERMARK=0 turns it off; UI_WATERMARK_ALPHA (default 0.22). Fades in 0.3 s. */
@@ -1845,6 +1867,7 @@ void uiov_render(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DES
         if (!s_tr_open) want |= menu_tick(hwnd, bbw, bbh);
         want |= skip_tick();
         want |= photo_shown();
+        want |= ps3_ui_pointer();
         want |= tv_tick();
         if (want && gfx_init(dev, rtfmt)) {
             s_last_draw_ms = GetTickCount64();
@@ -1856,7 +1879,7 @@ void uiov_render(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DES
             if (s_tr_open) build_trainer();
             else if (s_menu_open) build_menu();
             else { if (s_hint_on) build_hint(); if (s_wm_on) build_watermark(); else tr_hud_build(); }   /* v238 */
-            if (s_tr_open || s_menu_open) build_pointer(hwnd, bbw, bbh);
+            if (s_tr_open || s_menu_open || ps3_ui_pointer()) build_pointer(hwnd, bbw, bbh);
             fps_build();   /* v212 */
             if (s_nv) uiov_draw_list(cl, rtv, bbw, bbh);
             tv_draw(dev, cl, rtv, bbw, bbh, rtfmt);

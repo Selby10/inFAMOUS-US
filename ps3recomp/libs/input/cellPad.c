@@ -618,7 +618,7 @@ void ps3_pad_mouse_inject(u32 ctrl)
  * with nothing pressed, and no mouse. Keyboard: keys; controller: the host pad. pressed: FCK_* that went down since the last call. */
 enum { FCK_TOGGLE = 1, FCK_FREEZE = 2, FCK_NEXT = 4, FCK_PREV = 8, FCK_MORE = 16, FCK_LESS = 32, FCK_FRAME = 64, FCK_VIGNETTE = 128,
        FCK_COLE = 256, FCK_SHOT = 512, FCK_RESET = 1024, FCK_PANEL = 2048, FCK_LEAVE = 4096 };   /* the same in trainer.cpp */
-typedef struct { float mx, my, mz, lx, ly, px, py, speed, zoom, roll; unsigned pressed; } ps3_freecam_in;
+typedef struct { float mx, my, mz, lx, ly, px, py, speed, zoom, roll; unsigned pressed, held; } ps3_freecam_in;
 static volatile LONG s_fc_wheel;
 static float fc_axis(u8 v) { const float x = ((float)v - 127.5f) / 127.5f, a = fabsf(x); return a < 0.15f ? 0.0f : (x < 0 ? -1.0f : 1.0f) * (a - 0.15f) / 0.85f; }
 void ps3_pad_freecam(ps3_freecam_in* o)
@@ -635,7 +635,7 @@ void ps3_pad_freecam(ps3_freecam_in* o)
         if (g_freecam_on) {
             static const struct { int vk; unsigned k; } key[] = { { 'P', FCK_FREEZE }, { VK_RIGHT, FCK_NEXT }, { VK_LEFT, FCK_PREV }, { VK_UP, FCK_MORE }, { VK_DOWN, FCK_LESS },
                 { 'B', FCK_FRAME }, { 'V', FCK_VIGNETTE }, { 'H', FCK_COLE }, { VK_RETURN, FCK_SHOT }, { 'R', FCK_RESET }, { VK_TAB, FCK_PANEL }, { VK_ESCAPE, FCK_LEAVE } };
-            static const struct { u16 b; unsigned k; } pad[] = { { CELL_PAD_CTRL_SQUARE, FCK_FREEZE }, { CELL_PAD_CTRL_RIGHT, FCK_NEXT }, { CELL_PAD_CTRL_LEFT, FCK_PREV },
+            static const struct { u16 b; unsigned k; } pad[] = { { CELL_PAD_CTRL_SQUARE, FCK_FREEZE }, { CELL_PAD_CTRL_RIGHT, FCK_NEXT }, { CELL_PAD_CTRL_LEFT, FCK_PREV }, { CELL_PAD_CTRL_UP, FCK_MORE }, { CELL_PAD_CTRL_DOWN, FCK_LESS },
                 { CELL_PAD_CTRL_SELECT, FCK_FRAME }, { CELL_PAD_CTRL_CROSS, FCK_SHOT }, { CELL_PAD_CTRL_TRIANGLE, FCK_PANEL }, { CELL_PAD_CTRL_CIRCLE, FCK_LEAVE }, { CELL_PAD_CTRL_START, FCK_LEAVE } };
             int any_key = 0;
             for (unsigned i = 0; i < sizeof key / sizeof key[0]; i++) if (FK(key[i].vk)) { now |= key[i].k; any_key = 1; }
@@ -645,7 +645,7 @@ void ps3_pad_freecam(ps3_freecam_in* o)
             if (keys_in && !any_key) for (unsigned i = 0; i < sizeof pad / sizeof pad[0]; i++) if (FB(pad[i].b)) now |= pad[i].k;
         }
     }
-    o->pressed = now & ~was; was = now;
+    o->pressed = now & ~was; o->held = now; was = now;
     if (!g_freecam_on) return;
     long dx, dy; const double ms = pad_ms();
     AcquireSRWLockExclusive(&s_motion_lock); mouse_read(&rd, &s_camera_motion, ms, &dx, &dy); ReleaseSRWLockExclusive(&s_motion_lock);
@@ -663,7 +663,6 @@ void ps3_pad_freecam(ps3_freecam_in* o)
         o->lx = fc_axis(h.analog_rx); o->ly = -fc_axis(h.analog_ry); o->lx *= fabsf(o->lx); o->ly *= fabsf(o->ly);
         o->mz = (float)(FB(CELL_PAD_CTRL_R1) - FB(CELL_PAD_CTRL_L1));
         o->speed = h.trigger_r2 > 30 || FB(CELL_PAD_CTRL_R2) ? 5.0f : h.trigger_l2 > 30 || FB(CELL_PAD_CTRL_L2) ? 0.2f : 1.0f;
-        if (!(now & (FCK_MORE | FCK_LESS))) o->zoom += 0.12f * (float)(FB(CELL_PAD_CTRL_UP) - FB(CELL_PAD_CTRL_DOWN));
     }
 #undef FK
 #undef FB
@@ -807,6 +806,37 @@ static void pad_pointer_refresh(HWND w)
 {
     POINT p; if (w && GetCursorPos(&p) && GetAncestor(WindowFromPoint(p), GA_ROOT) == w) PostMessageA(w, WM_SETCURSOR, (WPARAM)w, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
 }
+/* The pointer on the game's own pages (infamous-recomp/ui_mouse.h): this says where it is, that which row is under it. */
+volatile float g_uim_x, g_uim_y;            /* 1280x720, 0,0 in the middle, y upwards */
+volatile int g_uim_on, g_uim_hit = -1;      /* may be used now; -1 the page is not known, 0 not on a row, 1 on one */
+volatile int g_uim_side;                    /* the row under it has left and right */
+volatile long g_uim_moves; volatile unsigned long long g_uim_ms;   /* when the page last looked */
+extern volatile HWND g_rsx_view_hwnd;
+int ps3_ui_pointer(void) { return g_uim_on && g_uim_hit >= 0 && GetTickCount64() - g_uim_ms < 300; }   /* drawn by rsx_ui_overlay.c */
+static void uim_poll(HWND fg, int may)
+{
+    static POINT was; POINT p; RECT r; const HWND v = g_rsx_view_hwnd ? g_rsx_view_hwnd : fg;
+    if (!may || !fg || !GetCursorPos(&p)) { g_uim_on = 0; return; }
+    if (p.x != was.x || p.y != was.y) { was = p; g_uim_moves++; }
+    if (!ScreenToClient(v, &p) || !GetClientRect(v, &r) || r.right <= 0 || r.bottom <= 0 || p.x < 0 || p.y < 0 || p.x >= r.right || p.y >= r.bottom) { g_uim_on = 0; return; }
+    const float k = (float)r.right / 1280.0f < (float)r.bottom / 720.0f ? (float)r.right / 1280.0f : (float)r.bottom / 720.0f;
+    g_uim_x = ((float)p.x - (float)r.right * 0.5f) / k; g_uim_y = ((float)r.bottom * 0.5f - (float)p.y) / k; g_uim_on = 1;
+}
+/* The mouse on the big map (infamous-recomp/main_map.h): the map goes as far as the hand did. counts since the last call, at the speed
+ * set (100 % = the map's visible width for 1100 counts), and the way the stick is pushed meanwhile. 0 = the mouse is not in use. */
+volatile int g_ui_mouse_map = 0;            /* per cent, 0 = PAD_MOUSE_MAP */
+static float s_map_cx, s_map_cy, s_map_dx, s_map_dy; static unsigned long long s_map_move_ms; static volatile unsigned long long s_map_read_ms;
+int ps3_map_mouse(float* x, float* y, float* sx, float* sy)
+{
+    static int env = 0; if (!env) { env = pad_envi("PAD_MOUSE_MAP", 100); if (env < 5) env = 100; }
+    const float k = (float)(g_ui_mouse_map > 0 ? g_ui_mouse_map : env) * 0.01f / 1100.0f; const unsigned long long now = GetTickCount64();
+    AcquireSRWLockExclusive(&s_motion_lock);
+    const int stale = now - s_map_read_ms > 250; s_map_read_ms = now;
+    *x = stale ? 0.0f : s_map_cx * k; *y = stale ? 0.0f : s_map_cy * k; *sx = s_map_dx; *sy = s_map_dy; s_map_cx = s_map_cy = 0.0f;
+    const int on = s_pad_kbm_map_active && now - s_map_move_ms < 120;
+    ReleaseSRWLockExclusive(&s_motion_lock);
+    return on;
+}
 #define MOUSE_MENU_STEP 60.0f   /* counts for one row */
 static void pad_poll_kbm(int merge)
 {
@@ -895,9 +925,10 @@ static void pad_poll_kbm(int merge)
         s_map_pending_until = s_map_mode ? input_now + 1500 : 0;
     }
     s_tab_prev = tab_now;
-    if (s_map_mode && (KD('C') || KD(VK_ESCAPE) || KD(VK_BACK))) s_map_mode = 0;
+    if (s_map_mode && (KD('C') || KD(VK_ESCAPE) || KD(VK_BACK) || KD(VK_RBUTTON))) s_map_mode = 0;
     if (s_map_mode && !paused_now && input_now >= s_map_pending_until) s_map_mode = 0;
     const int map_now = s_map_mode && (paused_now || input_now < s_map_pending_until);
+    const int on_map = map_now || s_pad_kbm_map_active;   /* also for the click that leaves it */
     if (s_pad_kbm_map_active != map_now) {
         ps3_pad_release_mouse();
         s_mx = s_my = 0.0f;
@@ -935,18 +966,22 @@ static void pad_poll_kbm(int merge)
     if (!mouse_buttons && KD(VK_LBUTTON)) s_lmb_block = 1;
     if (mouse_buttons && KD(VK_RBUTTON)) btns |= CELL_PAD_CTRL_L1;
     if (mouse_buttons && !s_lmb_block && KD(VK_LBUTTON)) btns |= CELL_PAD_CTRL_R1;
-    /* The mouse in the game's pause menu and its pages, which know no pointer: moving it up and down walks through the rows (the
-     * wheel too), a click takes the marked one, the right button goes back. Only presses that began there count. PAD_MOUSE_MENU=0 = off. */
-    static int s_mm_on = -1, s_mm_btn[2]; static float s_mm_y; static int s_mm_dir; static double s_mm_until;
+    /* The mouse in the game's pause menu and its pages: a pointer marks the row under it (ui_mouse.h), a click takes it, the wheel walks
+     * through the rows, the right button goes back. On a page whose rows are not known, moving the mouse up and down walks through them.
+     * On the map: click = Cross, right button = leave. Only presses that began there count. PAD_MOUSE_MENU=0 = off. */
+    static int s_mm_on = -1, s_mm_btn[2], s_mm_act; static float s_mm_y; static int s_mm_dir; static double s_mm_until;
     if (s_mm_on < 0) s_mm_on = pad_envi("PAD_MOUSE_MENU", 1);
     extern int uiov_pad_owned(void);
     const int menu_mouse = s_mm_on && paused_now && !map_now && !alt && !mouse_windows && !g_uiov_menu_open && !g_freecam_on && !uiov_pad_owned();
-    for (int i = 0; i < 2; i++) { if (!KD(i ? VK_RBUTTON : VK_LBUTTON)) s_mm_btn[i] = 0; else if (!s_mm_btn[i]) s_mm_btn[i] = menu_mouse ? 2 : 1; }
+    for (int i = 0; i < 2; i++) { if (!KD(i ? VK_RBUTTON : VK_LBUTTON)) s_mm_btn[i] = 0; else if (!s_mm_btn[i]) { s_mm_btn[i] = menu_mouse || (on_map && s_mm_on && !alt && !mouse_windows) ? 2 : 1;
+        if (!i) s_mm_act = !menu_mouse || !ps3_ui_pointer() ? CELL_PAD_CTRL_CROSS : !g_uim_hit ? 0 : g_uim_side ? CELL_PAD_CTRL_RIGHT : CELL_PAD_CTRL_CROSS; } }
+    uim_poll(fg, menu_mouse);
+    const int pointer = ps3_ui_pointer();
+    if (s_mm_btn[0] == 2) btns |= s_mm_act;
+    if (s_mm_btn[1] == 2) btns |= CELL_PAD_CTRL_CIRCLE;
     if (menu_mouse) {
-        if (s_mm_btn[0] == 2) btns |= CELL_PAD_CTRL_CROSS;
-        if (s_mm_btn[1] == 2) btns |= CELL_PAD_CTRL_CIRCLE;
         const double now_ms = pad_ms();
-        s_mm_y += (float)raw_dy - (float)raw_wheel * (MOUSE_MENU_STEP / 120.0f);
+        s_mm_y += (pointer ? 0.0f : (float)raw_dy) - (float)raw_wheel * (MOUSE_MENU_STEP / 120.0f);
         if (s_mm_y > 3.0f * MOUSE_MENU_STEP) s_mm_y = 3.0f * MOUSE_MENU_STEP;       /* a flick is no more than three rows */
         if (s_mm_y < -3.0f * MOUSE_MENU_STEP) s_mm_y = -3.0f * MOUSE_MENU_STEP;
         if (now_ms >= s_mm_until) {
@@ -991,6 +1026,10 @@ static void pad_poll_kbm(int merge)
                     const int raw_map = map_now && pad_mouse_direct() && raw_ok;
                     const float dx = (float)(raw_map ? raw_dx : p.x - c.x);
                     const float dy = (float)(raw_map ? raw_dy : p.y - c.y);
+                    if (map_now && (dx != 0.0f || dy != 0.0f)) {
+                        const float m = fabsf(dx) > fabsf(dy) ? fabsf(dx) : fabsf(dy);
+                        AcquireSRWLockExclusive(&s_motion_lock); s_map_cx += dx; s_map_cy += dy; s_map_dx = dx / m; s_map_dy = dy / m; s_map_move_ms = GetTickCount64(); ReleaseSRWLockExclusive(&s_motion_lock);
+                    }
                     const int invert = g_ui_mouse_invert_y >= 0 ? g_ui_mouse_invert_y : s_inv;
                     /* 0.6 a poll when polls were 15.6 ms apart; the same speed at any distance between them */
                     const float k = (float)(poll_ms / 15.625), left = powf(0.6f, k), gain = (float)s_sens * (1.0f - left) / (0.4f * k);
@@ -1022,10 +1061,12 @@ static void pad_poll_kbm(int merge)
     }
     if (!have_mouse || !map_now || input_now >= s_map_zoom_until) s_map_zoom = 0.0f;
     if (map_now) {
-        if (mouse_motion) { lx = rx; ly = ry; }
+        if (input_now - s_map_read_ms < 500) {   /* main_map.h moves it by the counts: the stick only says that it moves, and where to */
+            if (have_mouse && input_now - s_map_move_ms < 100) { lx = s_map_dx * 127.0f; ly = s_map_dy * 127.0f; }
+        } else if (mouse_motion) { lx = rx; ly = ry; }
         rx = 0.0f; ry = s_map_zoom;             /* wheel -> right-stick vertical zoom */
     }
-    const int map_panning = map_now && mouse_motion;
+    const int map_panning = map_now && (mouse_motion || (have_mouse && input_now - s_map_move_ms < 100));
     const int moving = keyboard_moving || map_panning;
     const int looking = (!map_now && mouse_motion) || (map_now && ry != 0.0f);
     /* v193: keyboard/mouse activity -> keyboard/mouse prompts (raw mouse jitter of a few counts is ignored) */

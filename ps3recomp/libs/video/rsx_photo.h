@@ -6,6 +6,7 @@
 #include "../codec/stb_image_write.h"
 extern volatile int g_freecam_on;                       /* cellPad.c */
 volatile int g_photo_look = 0, g_photo_amount = 100;    /* which look, how much of it in per cent */
+volatile int g_photo_item = 0;                          /* the marked one of the panel: trainer.cpp, PHI_* */
 volatile int g_photo_frame = 0, g_photo_vignette = 0;   /* k_photo_frames; 0 off, 1 soft, 2 strong */
 volatile long g_photo_shot = 0;                         /* 1 = save the next picture */
 volatile unsigned long long g_photo_said_ms = 0; char g_photo_said[128];   /* what became of it, for the panel */
@@ -104,6 +105,7 @@ static int photo_make(void)
     }
     return 1;
 }
+static int s_ph_rframe;   /* and its frame */
 static u32 s_ph_slot;   /* descriptor in use: another one for each new size, a frame under way may still read the old one */
 static int photo_tex(void)
 {
@@ -142,12 +144,15 @@ static DWORD WINAPI photo_write(LPVOID p)
 static void photo_fetch(void)   /* some frames later: the card has finished that one */
 {
     if (!s_ph_rb || !s_ph_at || s_d3d.frame_count < s_ph_at + FRAME_COUNT + 2u) return;
+    u32 cx = 0, cy = 0, cw = s_ph_rw, ch = s_ph_rh;   /* Cinema, Square, Portrait: only what is inside them, as in the shader above */
+    if (s_ph_rframe == 1) { const u32 h = ((u32)((float)cw / 2.39f)) & ~1u; if (h && h < ch) { cy = (ch - h) / 2u; ch = h; } }
+    if (s_ph_rframe == 2 || s_ph_rframe == 3) { const u32 w = (s_ph_rframe == 2 ? ch : (u32)((float)ch * 0.8f)) & ~1u; if (w && w < cw) { cx = (cw - w) / 2u; cw = w; } }
     s_ph_at = 0; void* m = NULL; D3D12_RANGE rr = { 0, (SIZE_T)s_ph_pitch * s_ph_rh }, no = { 0, 0 };
     PhotoJob* const j = (PhotoJob*)calloc(1, sizeof *j);
-    if (j) j->px = (u8*)malloc((size_t)s_ph_rw * s_ph_rh * 3u);
+    if (j) j->px = (u8*)malloc((size_t)cw * ch * 3u);
     if (j && j->px && SUCCEEDED(s_ph_rb->lpVtbl->Map(s_ph_rb, 0, &rr, &m)) && m) {
-        for (u32 y = 0; y < s_ph_rh; y++) { const u8* s = (const u8*)m + (size_t)y * s_ph_pitch; u8* d = j->px + (size_t)y * s_ph_rw * 3u; for (u32 x = 0; x < s_ph_rw; x++, s += 4, d += 3) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; } }
-        s_ph_rb->lpVtbl->Unmap(s_ph_rb, 0, &no); j->w = s_ph_rw; j->h = s_ph_rh;
+        for (u32 y = 0; y < ch; y++) { const u8* s = (const u8*)m + (size_t)(y + cy) * s_ph_pitch + (size_t)cx * 4u; u8* d = j->px + (size_t)y * cw * 3u; for (u32 x = 0; x < cw; x++, s += 4, d += 3) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; } }
+        s_ph_rb->lpVtbl->Unmap(s_ph_rb, 0, &no); j->w = cw; j->h = ch;
         const HANDLE h = CreateThread(NULL, 0, photo_write, j, 0, NULL); if (h) { SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(h); } else photo_write(j);
     } else { if (j) free(j->px); free(j); photo_say("The picture could not be saved"); }
     s_ph_rb->lpVtbl->Release(s_ph_rb); s_ph_rb = NULL;
@@ -156,7 +161,7 @@ static void photo_take(ID3D12Resource* bb)
 {
     ID3D12Device* const dv = s_d3d.device; if (s_ph_rb) return;   /* the one before is still on its way */
     InterlockedExchange(&g_photo_shot, 0);
-    s_ph_rw = BBW; s_ph_rh = BBH; s_ph_pitch = (BBW * 4u + 255u) & ~255u;
+    s_ph_rframe = g_photo_frame; s_ph_rw = BBW; s_ph_rh = BBH; s_ph_pitch = (BBW * 4u + 255u) & ~255u;
     D3D12_HEAP_PROPERTIES hp = {0}; hp.Type = D3D12_HEAP_TYPE_READBACK;
     D3D12_RESOURCE_DESC rd = {0}; rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; rd.Width = (UINT64)s_ph_pitch * s_ph_rh; rd.Height = 1; rd.DepthOrArraySize = 1; rd.MipLevels = 1; rd.SampleDesc.Count = 1; rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     if (FAILED(dv->lpVtbl->CreateCommittedResource(dv, &hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void**)&s_ph_rb))) { s_ph_rb = NULL; photo_say("The picture could not be saved"); return; }

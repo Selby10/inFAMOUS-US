@@ -327,6 +327,8 @@ static void pm_start()
     std::thread(pm_thread).detach();
 }
 #include "save_menu.h"   /* saving and loading inside the pause menu */
+#include "ui_mouse.h"    /* a mouse pointer on the game's own pages */
+#include "ultrawide_cam.h"   /* ASPECT_RATIO: the camera for a picture of another shape */
 
 extern "C" void ps3_load_prx_modules(void)
 {
@@ -336,6 +338,8 @@ extern "C" void ps3_load_prx_modules(void)
     infamous_hangdump_start();
     pm_start();   /* v195 native pause-menu entries */
     save_menu::start();
+    ui_mouse::start();
+    ultrawide_cam::install();
     infamous_trainer_install();   /* F10 trainer (trainer.cpp); TRAINER=0 = off */
     ps3_hle_register_ctx(0x8A85674Du, "_cellSpursLFQueuePushBody",
                          infamous_cellSpursLFQueuePushBody);

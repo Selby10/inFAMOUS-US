@@ -76,10 +76,11 @@ static inline u32 hd_key(u32 w, u32 h, u32 basef, int cube, u32 cs)
     for (int i = t[cs & s_hd_mask]; i; i = s_hd[i - 1].next) if (hd_same(&s_hd[i - 1], w, h, basef, cs) && s_hd[i - 1].st == 2) k += (0x48440001u + (u32)i) * 2654435761u;
     return k;
 }
+static int pi_ours(u32 w, u32 h, u32 cs);   /* rsx_padicons.h */
 /* the picture for these bytes; asks for it when it is not in memory yet (NULL until then) */
 static const HdPic* hd_take(u32 w, u32 h, u32 basef, u32 cs, const u8* src, u32 nb)
 {
-    const int* const t = s_hd_tab; if (!t || basef < 0x86u || basef > 0x88u || nb != pm_bytes(w, h, basef)) return NULL;
+    const int* const t = s_hd_tab; if (!t || basef < 0x86u || basef > 0x88u || nb != pm_bytes(w, h, basef) || pi_ours(w, h, cs)) return NULL;
     u64 fn = 0; int have = 0;
     for (int i = t[cs & s_hd_mask]; i; i = s_hd[i - 1].next) {
         HdPic* q = &s_hd[i - 1]; if (!hd_same(q, w, h, basef, cs)) continue;

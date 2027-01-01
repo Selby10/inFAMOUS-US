@@ -107,7 +107,8 @@ static void pi_frame(void)
     static int env = -2;
     if (env == -2) { const char* e = getenv("PAD_ICONS"); env = !e || !*e || !_stricmp(e, "auto") ? 0 : pi_set_by_name(e) >= 0 ? pi_set_by_name(e) + 2 : 1; }
     const int c = g_ui_pad_icons >= 0 ? g_ui_pad_icons : env, k = g_input_pad_kind;
-    const int want = c == 0 ? (k > 0 && k <= s_pi_nset ? k - 1 : -1) : c - 2 < s_pi_nset ? c - 2 : -1;
+    const int want = c == 0 ? (k > 0 && k <= s_pi_nset ? k - 1 : s_pi_nset ? 0 : -1)   /* a controller nobody knows: DualShock 3, the same buttons as the game's own, but sharp */
+                             : c - 2 < s_pi_nset ? c - 2 : -1;
     int show = want < 0 ? -1 : s_pi_show;
     if (want >= 0) {
         if (s_pi_set[want].px) show = want;
@@ -133,6 +134,12 @@ static inline int pi_hit(u32 w, u32 h, u32 basef, int cube, u32 cs)
     if (w == 64u) return !s_pi_cross && h == 64u && cs == s_pi_pic[PI_CROSS].csum ? PI_CROSS + 1 : 0;
     for (int i = 0; i < s_pi_npic; i++) if (s_pi_pic[i].csum == cs && s_pi_pic[i].w == w && s_pi_pic[i].h == h) return i != PI_GLOW ? i + 1 + (s_pi_var && i >= PI_GLOW - 3 ? 7 : 0) : s_pi_noglow ? 0 : i + 1 + s_pi_var;
     return 0;
+}
+/* a button or a map symbol: never from an HD pack. Enlarged by a model they look worse than drawn ones, and the pack would count first. */
+static int pi_ours(u32 w, u32 h, u32 cs)
+{
+    if (s_pi_show >= 0) for (int i = 0; i < s_pi_npic; i++) if (s_pi_pic[i].csum == cs && s_pi_pic[i].w == w && s_pi_pic[i].h == h) return 1;
+    return s_mapi_on && mapi_hit(w, h, cs) != 0;
 }
 static inline u32 pi_key(int i) { return i > MAPI_BASE ? 0x4D490001u + (u32)i * 2654435761u : 0x50490001u + (u32)(s_pi_show * PI_PICS + i) * 2654435761u; }
 /* the icon font's logo and question mark, from the game's picture (bottom-up BC3, like ours). Levels: 4x and 2x drawn between the game's
@@ -237,7 +244,7 @@ static int pi_ix(u32 off)   /* which of our pictures is at this place, index + 1
 const char* rsx_pi_auto(void)
 {
     static const char* const nm[PI_SETS] = { "DualShock 3", "DualShock 4", "DualSense", "Xbox 360", "Xbox One", "Xbox Series", "Switch Pro" };
-    const int k = g_input_pad_kind; return s_pi_state > 0 && k > 0 && k <= s_pi_nset ? nm[k - 1] : NULL;
+    const int k = g_input_pad_kind; return s_pi_state > 0 ? nm[k > 0 && k <= s_pi_nset ? k - 1 : 0] : NULL;
 }
 const char* rsx_pi_mod(void)   /* a mod that is on and replaces one of the button pictures */
 {

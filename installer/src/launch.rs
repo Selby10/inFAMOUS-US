@@ -733,6 +733,8 @@ const GAME: &[Row] = &[
 const INI_ORDER: &[&str] = &[
     "FULLSCREEN",
     "RES_SCALE",
+    "ASPECT_RATIO",
+    "UW_HUD",
     "UPSCALER",
     "PRESENT_VSYNC",
     "BACK_BUFFERS",
