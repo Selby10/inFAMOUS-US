@@ -13,6 +13,7 @@ typedef struct __attribute__((aligned(64))) {
     __m128 plane[WALK_NODES];                                       /* nx ny nz d, host order */
     uint32_t front[WALK_NODES], back[WALK_NODES];                   /* node index; 0 = none */
     int hide; ps3_hide_view hv;                                     /* behind the last picture = not drawn (ps3_hide.h) */
+    int tunnel;                                                     /* a sun's view while the camera is in the freeway tunnel (tunnel_shadow.h) */
 } walk_job;
 #define WALK_JOBS 64
 #ifdef LODX233_OWNER

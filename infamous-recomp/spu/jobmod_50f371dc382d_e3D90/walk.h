@@ -32,6 +32,7 @@
 #pragma once
 #include "../jobmod_d46637430ef9_e5BB8/d466_loop.h"
 #include "walk_job.h"
+#include "ps3emu/tunnel_shadow.h"
 #include "lodx_v231.h"
 
 #define WK_INL static inline __attribute__((always_inline))
@@ -112,6 +113,24 @@ WK_INL int walk_visible(const walk_job* j, __m128 mn, __m128 mx)
 
 /* the record's box (center and extent: a shift and three bytes each), moved by the transform */
 /* the job starts: does it draw the picture, and is there a picture to test against? */
+/* a sun's view (its sides do not meet in the camera, see walk_hide_begin) while the camera is in the freeway tunnel? */
+static __attribute__((noinline)) void walk_tunnel_begin(walk_job* j, __m128 cam)
+{
+    float x[4], y[4], z[4], d[4], p[4]; j->tunnel = 0; _mm_storeu_ps(p, cam);
+    if (!tun_fix_on() || !j->count || (g_lab_sw & 65536) || !tun_inside(p[0], p[1], p[2])) return;
+    _mm_storeu_ps(x, j->fx); _mm_storeu_ps(y, j->fy); _mm_storeu_ps(z, j->fz); _mm_storeu_ps(d, j->fd);
+    for (int i = 0; i < 4; i++) {
+        const float l = 1.0f / sqrtf(x[i] * x[i] + y[i] * y[i] + z[i] * z[i] + 1e-30f);
+        if (fabsf((x[i] * p[0] + y[i] * p[1] + z[i] * p[2] - d[i]) * l) > 20.f) { j->tunnel = 1; return; }
+    }
+}
+/* does the box stand wholly above the tunnel's roof? */
+static __attribute__((noinline)) int walk_tunnel_over(__m128 mn, __m128 mx)
+{
+    float a[4], b[4]; _mm_storeu_ps(a, mn); _mm_storeu_ps(b, mx);
+    if (!(a[2] > TUN_ROOF && b[0] > TUN_X0 && a[0] < TUN_X1 && b[1] > TUN_Y0 && a[1] < TUN_Y1)) return 0;
+    return 1;
+}
 static __attribute__((noinline)) void walk_hide_begin(walk_job* j, __m128 cam, uint32_t planes)
 {
     j->hide = 0; (void)planes;
@@ -174,6 +193,7 @@ WK_INL int walk_box(walk_job* j, spu_context* ctx, const uint8_t* q, const wk_xf
         d4_wq(ctx->ls + sp + 0x80, _mm_castps_si128(wmn)); d4_wq(ctx->ls + sp + 0x90, _mm_castps_si128(wmx));
         v = nat_50f3_4778_core(ctx->ls, planes, sp + 0x80);
     }
+    if (v && __builtin_expect(j->tunnel, 0) && walk_tunnel_over(wmn, wmx)) return 0;
     if (v && j->hide && walk_hidden(j, wmn, wmx)) return 0;
     return v;
 }
@@ -291,7 +311,7 @@ static __attribute__((noinline, hot)) uint32_t walk_stream(spu_context* ctx, int
     }
     walk_job* j = walk_job_of(ctx);
     if (!j) return 0x4D70u;
-    if (!j->ready) { walk_planes(j, ls, planes, d4_r32(e.hdr + 0x20)); walk_hide_begin(j, e.cam, d4_r32(e.hdr + 0x20)); }
+    if (!j->ready) { walk_planes(j, ls, planes, d4_r32(e.hdr + 0x20)); walk_tunnel_begin(j, e.cam); walk_hide_begin(j, e.cam, d4_r32(e.hdr + 0x20)); }
     WK_COUNT(s_wk_calls);
 
     uint8_t* const xf = ls + sp + 0xA0;
