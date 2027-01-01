@@ -673,7 +673,7 @@ static MItem s_mi[] = {
                                                        "XeSS Native AA", "XeSS Ultra Quality", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "FSR 1.0 Ultra Quality", "FSR 1.0 Quality", "FSR 1.0 Balanced", "FSR 1.0 Performance" } },
 #endif
 #ifdef PS3RECOMP_FFX_FG   /* not in a normal build: PS3RECOMP_FSR_FG in CMakeLists.txt */
-    { "FSR_FG",          "Frame Generation",   0, 2, { "0", "1" }, { "Off", "On (FSR)" } },
+    { "FSR_FG",          "Frame Generation",   0, 2, { "0", "1" }, { "Off", "On" } },
 #endif
     { "PRESENT_VSYNC",   "VSync",              0, 2, { "0", "1" }, { "Off", "On" } },
     { "BACK_BUFFERS",    "Buffering",          0, 2, { "3", "2" }, { "Triple", "Double" } },
@@ -802,7 +802,7 @@ static const char* mi_help(int i)
         { "FIELD_OF_VIEW",   "How much you see around Cole while you play and aim. Cutscenes keep their own. Wider costs a little CPU and GPU time." },
         { "LOW_LATENCY",     "Starts each frame as late as possible, so the picture follows the controller sooner. Helps most without a frame rate limit when the GPU is the bottleneck." },
         { "MEM_FULL",        "As Needed takes memory when a scene needs it; the first time in a heavy place that can stutter for a moment. Reserved takes enough for the heaviest places at once and keeps it." },
-        { "FSR_FG",          "AMD frame generation: one made-up frame between two real ones. Needs DLSS, FSR or XeSS (not FSR 1.0) chosen under Upscaling." },
+        { "FSR_FG",          "One extra frame between two real ones, for a smoother picture on any graphics card. Works with every Upscaling choice except Off and FSR 1.0." },
         { "SHADOWS",         "Off puts everything in full light. Only for comparing or very weak GPUs." },
         { "SHADOW_RES",      "Finer shadows: thin things like power lines keep theirs. Costs GPU time." },
         { "SHADOW_DIST",     "Sharper shadows reach further out. The nearer ones get coarser by the same factor, so raise Shadow Quality too. Costs CPU time." },

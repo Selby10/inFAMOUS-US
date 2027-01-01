@@ -641,8 +641,9 @@ void ps3_pad_freecam(ps3_freecam_in* o)
             for (unsigned i = 0; i < sizeof key / sizeof key[0]; i++) if (FK(key[i].vk)) { now |= key[i].k; any_key = 1; }
             /* keys are in the host pad as well (Esc = Start, Enter = Start, C = Circle ...): a button counts only with no key down */
             for (int vk = 'A'; vk <= 'Z' && !any_key; vk++) any_key = FK(vk);
-            any_key |= FK(VK_CONTROL) || FK(VK_SHIFT) || FK(VK_BACK);
-            if (keys_in && !any_key) for (unsigned i = 0; i < sizeof pad / sizeof pad[0]; i++) if (FB(pad[i].b)) now |= pad[i].k;
+            any_key |= FK(VK_SPACE) || FK(VK_CONTROL) || FK(VK_SHIFT) || FK(VK_BACK);
+            static double key_ms; if (any_key) key_ms = pad_ms();   /* the merged pad lets go of a key a moment later: Space (Cross there) took a picture */
+            if (keys_in && pad_ms() - key_ms > 200.0) for (unsigned i = 0; i < sizeof pad / sizeof pad[0]; i++) if (FB(pad[i].b)) now |= pad[i].k;
         }
     }
     o->pressed = now & ~was; o->held = now; was = now;

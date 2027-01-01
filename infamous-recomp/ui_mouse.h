@@ -18,12 +18,11 @@ struct Row { uint32_t oid; float x, y, h, w; };
 /* US disc: page, bone of the first row's first text, bones a row has, how many of them are the row's own texts */
 struct Page { uint32_t oid; int first, stride, own; };
 const Page PAGES[] = { { 0x0008C, 4, 4, 2 }, { 0x19E9C, 4, 4, 2 } /* saves */, { 0x1A226, 4, 6, 3 } /* options */, { 0x19F2A, 6, 7, 2 } /* dead drops */ };
-/* The powers page: two lines of icons (five bones each, the first is the icon's place) and, over them, a list of one power's stages */
-const uint32_t P_PAGE = 0x1AC8E, P_LINE1 = 0x1C0D1, P_LINE2 = 0x1C0E2;
-struct Icon { uint32_t oid; int bone; };
-const Icon LINE1[] = { { 0x1C0DF, 21 }, { 0x1C0E0, 11 }, { 0x1C0DE, 26 }, { 0x1C0DB, 31 }, { 0x1C0D3, 6 }, { 0x1C0E1, 16 }, { 0x1C0DD, 36 }, { 0x1C0DC, 1 } },
-           LINE2[] = { { 0x1C0E4, 6 }, { 0x1C0E9, 26 }, { 0x1C0E8, 11 }, { 0x1C0E5, 16 }, { 0x1C0EC, 31 }, { 0x1C0EB, 36 }, { 0x1C0EA, 21 }, { 0x1C0E6, 41 }, { 0x1C0E7, 1 } };
-const uint32_t STAGE_L[3] = { 0x1C169, 0x1C166, 0x1C162 }, STAGE_R[3] = { 0x1C161, 0x1C16C, 0x1C164 }, STAGE_ONE[3] = { 0x1C163, 0x1C16A, 0x1C16B };   /* two columns of three, or one */
+/* The powers page: a strip of icons, 68.2 apart, in the order "right" goes through them, and under it the stages of the power that is
+ * highlighted (or whose stage is): a column on the left (good), one on the right (evil), or a single one (measured on a picture of the page) */
+const uint32_t P_PAGE = 0x1AC8E, P_FIRST = 0x1C0DF, UP = 1, DOWN = 2, LEFT = 4, RIGHT = 8, BACK = 0x10000000u;
+const uint32_t STAGE_L[3] = { 0x1C169, 0x1C166, 0x1C162 }, STAGE_R[3] = { 0x1C161, 0x1C16C, 0x1C164 }, STAGE_ONE[3] = { 0x1C163, 0x1C16A, 0x1C16B };   /* their texts */
+const float STRIP_Y = 235.f, STRIP_STEP = 68.2f, STAGE_Y = 34.f, STAGE_STEP = 66.f;
 const uint32_t TEXT = 0x1D4, LISTS = 0x10000 - 24468;   /* the kind of a text; the world's lists of objects by kind */
 int s_list = -1; std::vector<Text> s_texts; std::vector<Row> s_rows; uint32_t s_page, s_told[24]; int s_told_n; long s_seen; float s_x = 1e9f, s_y;
 
@@ -78,33 +77,33 @@ std::vector<uint32_t> order(uint32_t page)   /* the rows up and down lead to, fr
     return r;
 }
 uint32_t item(uint32_t page, uint32_t i) { const uint32_t o = rd(rd(page + 0x2C4) + i * 4); return ok(o) ? o : 0; }
+uint32_t leads(uint32_t page, uint32_t from, uint32_t button)   /* the row this button goes to from there, 0 = none */
+{
+    const uint32_t a = rd(page + 0x2D4), n = rd(page + 0x2D8); if (!ok(a) || n > 4000) return 0;
+    for (uint32_t i = 0; i < n; i++) if (rd(a + i * 16) == 0 && rd(a + i * 16 + 8) == from && (rd(a + i * 16 + 4) & button)) return rd(a + i * 16 + 12);
+    return 0;
+}
+std::vector<uint32_t> s_strip; uint32_t s_power;   /* the icons, left to right; the one whose stages are shown */
+bool in_strip(uint32_t o) { return std::find(s_strip.begin(), s_strip.end(), o) != s_strip.end(); }
 bool powers(uint32_t page, uint32_t ni, uint32_t group)
 {
-    uint32_t in = 0; const uint32_t f = rd(page + 0x2E4); for (uint32_t i = 0; i < ni; i++) if (oid_of(item(page, i)) == f) in = oid_of(rd(item(page, i) + 0x1C));
-    const bool lines = in == P_LINE1 || in == P_LINE2;
-    std::vector<std::pair<uint32_t, uint32_t>> st; bool two = false;   /* the stages of the power that is open: id, place 1..3 left, 5..7 right */
-    for (uint32_t i = 0; i < ni; i++) {
-        const uint32_t o = item(page, i), par = o ? rd(o + 0x1C) : 0, id = oid_of(o), pid = oid_of(par); if (!o || pid != (lines ? pid : in)) continue;
-        if (lines) {
-            int bone = -1; if (pid == P_LINE1) { for (const Icon& k : LINE1) if (k.oid == id) bone = k.bone; } else if (pid == P_LINE2) { for (const Icon& k : LINE2) if (k.oid == id) bone = k.bone; }
-            float m[4][3]; if (bone < 0 || !matrix(par, bone, m)) continue;
-            const float k = std::sqrt(m[0][0] * m[0][0] + m[0][1] * m[0][1]), h = 110.f * (k > 0.05f && k < 8.f ? k : 1.f);
-            if (std::fabs(m[3][0]) < 700.f && std::fabs(m[3][1]) < 400.f) s_rows.push_back({ id, m[3][0], m[3][1], h, h });
+    s_strip.clear(); for (uint32_t o = P_FIRST; o && s_strip.size() < 32 && !in_strip(o); o = leads(page, o, RIGHT)) s_strip.push_back(o);
+    if (s_strip.size() < 4) return false;
+    for (size_t i = 0; i < s_strip.size(); i++) s_rows.push_back({ s_strip[i], ((float)i - (float)(s_strip.size() - 1) * 0.5f) * STRIP_STEP, STRIP_Y, 70.f, 68.f });
+    const uint32_t f = rd(page + 0x2E4); s_power = in_strip(f) ? f : leads(page, f, BACK); if (!in_strip(s_power)) return true;
+    std::vector<uint32_t> st, head; for (uint32_t i = 0; i < ni; i++) { const uint32_t o = oid_of(item(page, i)); if (!in_strip(o) && leads(page, o, BACK) == s_power) st.push_back(o); }
+    for (uint32_t o : st) { const uint32_t up = leads(page, o, UP); if (!up || in_strip(up) || std::find(st.begin(), st.end(), up) == st.end()) head.push_back(o); }   /* the top of each column */
+    for (uint32_t h : head) {
+        int side = 0; const auto has = [&](uint32_t o) { return std::find(st.begin(), st.end(), o) != st.end(); };
+        for (uint32_t o = h, k = 0; o && has(o) && k < 3; o = leads(page, o, DOWN), k++) { if (has(leads(page, o, RIGHT))) side = -1; else if (has(leads(page, o, LEFT))) side = 1; }
+        if (!side) {   /* alone: where its texts are shown */
+            int l = 0, e = 0, one = 0; for (const Text& t : s_texts) if (t.group == group) for (int k = 0; k < 3; k++) { l += t.oid == STAGE_L[k]; e += t.oid == STAGE_R[k]; one += t.oid == STAGE_ONE[k]; }
+            if (!l && !e && !one) continue;
+            side = one >= l && one >= e ? 2 : l >= e ? -1 : 1;
         }
-        else if (rec(o)) { const uint32_t at = rd(rec(o) + 0x64); st.push_back({ id, at }); two |= at > 4; }
+        int k = 0; for (uint32_t o = h; o && has(o) && k < 3; o = leads(page, o, DOWN), k++) s_rows.push_back({ o, side == 2 ? 170.f : 290.f * (float)side, STAGE_Y - STAGE_STEP * (float)k, 50.f, side == 2 ? 250.f : 270.f });
     }
-    for (auto& e : st) {
-        const uint32_t k = e.second; if (k < 1 || k == 4 || k > 7) continue;
-        const uint32_t want = !two ? STAGE_ONE[k - 1] : k < 4 ? STAGE_L[k - 1] : STAGE_R[k - 5];
-        for (const Text& t : s_texts) if (t.oid == want && t.group == group) { s_rows.push_back({ e.first, t.x, t.y, 50.f, t.w }); break; }
-    }
-    /* right has to lead to the right, except from the end of a line back to its start: otherwise the places are not these */
-    const uint32_t a = rd(page + 0x2D4), n = rd(page + 0x2D8); int good = 0, bad = 0;
-    if (lines && ok(a) && n < 2000) for (uint32_t i = 0; i < n; i++) if (rd(a + i * 16) == 0 && rd(a + i * 16 + 4) == 8) {
-        const Row *p = nullptr, *q = nullptr; for (const Row& w : s_rows) { if (w.oid == rd(a + i * 16 + 8)) p = &w; if (w.oid == rd(a + i * 16 + 12)) q = &w; }
-        if (p && q && std::fabs(p->y - q->y) < 20.f) (q->x > p->x ? good : bad)++; }
-    if (bad > 2 && bad > good / 3) { static int told = 0; if (!told++) std::fprintf(stderr, "[uimouse] powers: %d of %d steps to the right go left\n", bad, good + bad); s_rows.clear(); }
-    return !s_rows.empty();
+    return true;
 }
 const char* rows(uint32_t page)
 {
@@ -133,7 +132,7 @@ const char* rows(uint32_t page)
 }
 void tell(uint32_t page, const char* how)   /* once for each page */
 {
-    const uint32_t I = rd(page + 0x2C4), id = oid_of(page) ^ (s_rows.empty() ? 0x80000000u : s_rows[0].oid << 8);
+    const uint32_t I = rd(page + 0x2C4), id = oid_of(page) ^ (s_rows.empty() ? 0x80000000u : s_rows.back().oid << 8);
     static unsigned long long empty; if (!s_rows.empty()) empty = 0; else { if (!empty) empty = GetTickCount64(); if (GetTickCount64() - empty < 1500) return; }   /* a page is not finished in its first moment */
     for (int i = 0; i < s_told_n; i++) if (s_told[i] == id) return;
     if (s_told_n >= 24) return; s_told[s_told_n++] = id;
@@ -149,7 +148,7 @@ void tell(uint32_t page, const char* how)   /* once for each page */
 }
 bool sideways(uint32_t page, uint32_t oid)   /* left and right do something in this row */
 {
-    const uint32_t a = rd(page + 0x2D4), n = rd(page + 0x2D8); if (!ok(a) || n > 200) return false;
+    const uint32_t a = rd(page + 0x2D4), n = rd(page + 0x2D8); if (!ok(a) || n > 4000) return false;
     for (uint32_t i = 0; i < n; i++) if (rd(a + i * 16) != 0 && (rd(a + i * 16 + 4) & 8) && rd(a + i * 16 + 8) == oid) return true;
     return false;
 }
@@ -169,9 +168,15 @@ void look(ppu_context* c, uint32_t page)
         if (y > r.y + up || y < r.y - dn || x < r.x - lf || x > r.x + rt) continue;
         const float q = std::fabs(y - r.y) + std::fabs(x - r.x) * (rt < r.w * 0.5f + 60.f || lf < r.w * 0.5f + 60.f ? 1.f : 0.f); if (q < best) { best = q; hit = &r; }
     }
-    if (hit && g_uim_moves != s_seen && hit->oid != rd(page + 0x2E4)) {
-        static int n; if (n++ < 12) std::fprintf(stderr, "[uimouse] pointer %.0f %.0f -> row %05X\n", x, y, hit->oid);
-        save_menu::call(c, func_001769A8, page, hit->oid);
+    const uint32_t f = rd(page + 0x2E4); static uint32_t want, want_on;
+    if (hit && g_uim_moves != s_seen) {
+        want = hit->oid != f ? hit->oid : 0; want_on = page;
+        static int n; if (want && n++ < 40) std::fprintf(stderr, "[uimouse] pointer %.0f %.0f -> row %05X\n", x, y, want);
+    }
+    if (want && want_on == page) {   /* from the stage of one power to another power: over its own icon, as the game's buttons go */
+        uint32_t to = want;
+        if (oid_of(page) == P_PAGE && !in_strip(f) && in_strip(want) && in_strip(s_power) && s_power != want && leads(page, f, BACK) == s_power) to = s_power;
+        save_menu::call(c, func_001769A8, page, to); if (to == want) want = 0;
     }
     s_seen = g_uim_moves; g_uim_side = hit && sideways(page, hit->oid); g_uim_hit = hit ? 1 : 0; g_uim_ms = now;
 }

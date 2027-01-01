@@ -78,11 +78,12 @@ static void hd_ready(void)   /* all mods listed */
 }
 static inline int hd_same(const HdPic* q, u32 w, u32 h, u32 basef, u32 cs) { return q->e->csum == cs && q->e->w == w && q->e->h == h && q->e->fmt == basef && s_pm_unit[q->unit].on; }
 /* What the HD pictures add to the cached checksum. The checksum alone can stand for several pictures (it reads only the alpha of
- * large BC3 ones), so this covers all of them that are in memory: it changes when one arrives or a mod is switched. */
+ * large BC3 ones), so this covers all of them: it changes when one arrives or a mod is switched. */
 static inline u32 hd_key(u32 w, u32 h, u32 basef, int cube, u32 cs)
 {
     const int* const t = s_hd_tab; u32 k = 0; if (!t || cube || basef < 0x86u || basef > 0x88u) return 0;
-    for (int i = t[cs & s_hd_mask]; i; i = s_hd[i - 1].next) if (hd_same(&s_hd[i - 1], w, h, basef, cs) && s_hd[i - 1].st == 2) k += (0x48440001u + (u32)i) * 2654435761u;
+    for (int i = t[cs & s_hd_mask]; i; i = s_hd[i - 1].next) if (hd_same(&s_hd[i - 1], w, h, basef, cs))
+        k += ((s_hd[i - 1].st == 2 ? 0x48440001u : 0x48450001u) + (u32)i) * 2654435761u;   /* not read yet counts too: a pack switched on during play was never asked for, as nothing seemed to have changed */
     return k;
 }
 static int pi_ours(u32 w, u32 h, u32 cs);   /* rsx_padicons.h */

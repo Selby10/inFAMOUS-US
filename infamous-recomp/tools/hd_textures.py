@@ -1,6 +1,6 @@
 """hd_textures.py -- HD texture packs from your own disc files, made on your own graphics card.
 
-  hd_textures.py <PS3_GAME/USRDIR> <work folder> <mods folder> [--only <text in a pack's name>] [--name <mod name>]
+  hd_textures.py <PS3_GAME/USRDIR> <work folder> <mods folder> [--only <text in a pack's name>[,<another>]] [--name <mod name>]
 
 1. reads every different picture out of the game's archives (work folder/originals)
 2. enlarges them 4x with PBRify_UpscalerV4 by Kim2091 (CC0, openmodeldb.info; made for game textures of that time) (work folder/upscaled)
@@ -40,7 +40,7 @@ def extract(usr, out, only):
     if not archives: sys.exit('No .psarc_s archives under ' + str(usr / 'cache' / 'psarc'))
     seen = set(); n = 0
     for a in archives:
-        ps = Psarc(str(a)); names = [(i, x) for i, x in enumerate(ps.names) if x.lower().endswith('.xpp') and (not only or only.lower() in x.lower())]
+        ps = Psarc(str(a)); names = [(i, x) for i, x in enumerate(ps.names) if x.lower().endswith('.xpp') and (not only or any(o in x.lower() for o in only.lower().split(',')))]
         for k, (i, x) in enumerate(names):
             for w, h, f, d in hp.catalog(ps.read(i)):
                 n += 1
