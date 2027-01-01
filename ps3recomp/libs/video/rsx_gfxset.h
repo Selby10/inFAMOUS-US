@@ -6,6 +6,7 @@
  * right after a finished frame went to the render thread. There no draw of the next frame is recorded yet, so after waiting
  * for the render thread and the GPU nothing refers to the old surfaces, sampler tables or back buffers any more.
  *
+ *   DIST_FOG, COLOR_FILTER, BLOOM, CUTSCENE_BARS=1|0   0 = that part of the game's look off (Drakfix/Restrike)
  *   DIST_BLUR=game|nohaze|off   the game's distance blur; without the haze it puts around nearer objects; none
  *   SHADOW_DIST=1|1.5|2|3       the border between the middle and the far shadow map (3000 units = 30 m in the game) moves
  *                               out by this factor. The middle map covers what lies inside its border, so its shadows get
@@ -322,6 +323,10 @@ void rsx_gfxset(const char* key, const char* v, int boot)
 {
     if (!key || !v) return;
     if (!strcmp(key, "DIST_BLUR")) g_rsx_dist_blur = !strcmp(v, "nohaze") ? 1.0f : !strcmp(v, "off") ? 2.0f : 0.0f;
+    else if (!strcmp(key, "DIST_FOG")) g_rsx_no_fog = *v == '0' ? 1.0f : 0.0f;
+    else if (!strcmp(key, "COLOR_FILTER")) g_rsx_no_filter = *v == '0' ? 1.0f : 0.0f;
+    else if (!strcmp(key, "BLOOM")) g_rsx_no_bloom = *v == '0' ? 1.0f : 0.0f;
+    else if (!strcmp(key, "CUTSCENE_BARS")) g_rsx_no_bars = *v == '0';
     else if (!strcmp(key, "SHADOW_DIST")) { const float k = (float)atof(v); s_gs_shdist = k >= 1.0f && k <= 4.0f ? k : 1.0f; }
     else if (!strcmp(key, "SHADOW_RES")) { const int d = atoi(v); s_gs_shdim = d == 2048 || d == 4096 ? (u32)d : 1024u;
         if (boot) s_shd_dim = s_gs_shdim; else if (s_gs_shdim != s_shd_dim) InterlockedOr(&s_gs_pend, GS_SHADOW); }
@@ -339,8 +344,8 @@ void rsx_gfxset(const char* key, const char* v, int boot)
 }
 static void gfxset_boot(void)
 {
-    static const char* const keys[] = { "DIST_BLUR", "SHADOW_DIST", "SHADOW_RES" };
-    for (int i = 0; i < 3; i++) { const char* e = getenv(keys[i]); if (e && *e) rsx_gfxset(keys[i], e, 1); }
+    static const char* const keys[] = { "DIST_BLUR", "SHADOW_DIST", "SHADOW_RES", "DIST_FOG", "COLOR_FILTER", "BLOOM", "CUTSCENE_BARS" };
+    for (int i = 0; i < (int)(sizeof keys / sizeof keys[0]); i++) { const char* e = getenv(keys[i]); if (e && *e) rsx_gfxset(keys[i], e, 1); }
     { const char* e = getenv("TEX_MIPS"); if (e && *e == '0') s_samp_maxlod = 0.0f; }
     { const char* e = getenv("UPSCALER"); snprintf(s_gs_up, sizeof s_gs_up, "%s", e ? e : ""); }
     s_gs_rs = s_gs_res = s_out_scale > 1.0f ? s_out_scale : s_res_scale;

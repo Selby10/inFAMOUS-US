@@ -12,6 +12,7 @@
 
 #include <stdlib.h>   /* calloc, free */
 #include "ps3emu/nid.h"   /* ps3_compute_nid (static inline) */
+#include "../../libs/video/movie_sets.h"
 #include "lv2_syscall_table.h"
 #include "sys_ppu_thread.h"
 #include "sys_mutex.h"
@@ -904,6 +905,7 @@ static int spu_lifted_recv_hook(spu_context* sc, uint32_t key, uint32_t out[4])
                       t->tid, s_n, ms, s_tot / (double)s_n);
       } }
     if (t->recv_inflight) {
+        movie_decode_done(t->recv_inflight);
         if (t->recv_user_events == t->recv_user_events_at_req)
             spu_lifted_recv_fake_completion(t, t->recv_inflight);
         t->recv_inflight = 0;
@@ -923,6 +925,7 @@ static int spu_lifted_recv_hook(spu_context* sc, uint32_t key, uint32_t out[4])
     out[2] = (uint32_t)ev.data2;
     out[3] = (uint32_t)ev.data3;
     t->recv_inflight = (uint32_t)ev.data1;
+    movie_decode_begin(vm_base, out[1]);   /* issue 38, see movie_sets.h */
     t->recv_user_events_at_req = t->recv_user_events;
     QueryPerformanceCounter(&s_recv_t0);
     { static int _n = 0; if ((_n < 6 && _n++ < 6))
@@ -1874,6 +1877,7 @@ static int spu_deliver_user_event(spu_context* spu, uint32_t value)
         }
         result = CELL_ENOTCONN;
         if (queue) {
+            if (spu->spu_group_id) { spu_thread_t* mt = spu_find_thread(spu->spu_id); if (mt && mt->recv_inflight) movie_decode_done(mt->recv_inflight); }
             int rc = sys_event_queue_push_by_id(queue, 0xFFFFFFFF53505501ull,
                 spu->spu_id, ((uint64_t)port << 32) | (value & 0xFFFFFFu), data);
             result = rc == 0 ? CELL_OK : CELL_EBUSY;

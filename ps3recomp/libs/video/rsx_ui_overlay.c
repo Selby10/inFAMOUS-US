@@ -694,6 +694,10 @@ static MItem s_mi[] = {
     { "SHADOW_RES",      "Shadow Quality",     0, 3, { "1024", "2048", "4096" }, { "Original", "High", "Very High" } },
     { "SHADOW_DIST",     "Shadow Distance",    0, 4, { "1", "1.5", "2", "3" }, { "Original", "1.5x", "2x", "3x" } },
     { "DIST_BLUR",       "Distance Blur",      0, 3, { "game", "nohaze", "off" }, { "Original", "No Haze", "Off" } },
+    { "DIST_FOG", "Distance Fog", 0, 2, { "1", "0" }, { "Original", "Off" } },
+    { "COLOR_FILTER", "Colour Filter", 0, 2, { "1", "0" }, { "Original", "Off" } },
+    { "BLOOM", "Bloom", 0, 2, { "1", "0" }, { "Original", "Off" } },
+    { "CUTSCENE_BARS", "Cutscene Black Bars", 0, 2, { "1", "0" }, { "Original", "Off" } },
     { "TEX_ANISO",       "Texture Filtering",  0, 5, { "-1", "0", "4", "8", "16" }, { "Game Default", "Bilinear", "4x Anisotropic", "8x Anisotropic", "16x Anisotropic" } },
     { "TEX_MIPS",        "Mipmaps",            0, 2, { "1", "0" }, { "On", "Off" } },
     /* the port's detail distances, so far only launcher variables */
@@ -738,15 +742,15 @@ static int s_hint_on, s_menu_quitonly;
 static int s_wm_on; static ULONGLONG s_wm_last;   /* v238 pause watermark */
 static float s_cbtn[2][4];   /* v195: confirm buttons (mouse) */
 /* local: tabs (Q / E, L1 / R1, or click). Video = display and picture size, Graphics = what is drawn and how, Controls = PAD_*. */
-static const char* const s_tab_name[] = { "General", "Video", "Graphics", "Controls", "Mods" };
-#define TAB_N 5
-enum { TAB_GENERAL, TAB_VIDEO, TAB_GRAPHICS, TAB_CONTROLS, TAB_MODS };
+static const char* const s_tab_name[] = { "General", "Video", "Graphics", "Effects", "Controls", "Mods" };
+#define TAB_N 6
+enum { TAB_GENERAL, TAB_VIDEO, TAB_GRAPHICS, TAB_EFFECTS, TAB_CONTROLS, TAB_MODS };
 static int s_menu_tab;
 static float s_tab_r[TAB_N][4];
 static float s_trk_x0[MR_N], s_trk_x1[MR_N];   /* slider tracks of the last layout (0 = not a slider) */
 static int mi_live_gfx(const char* k)   /* the graphics settings rsx_gfxset.h switches while the game runs */
 {
-    static const char* const g[] = { "RES_SCALE", "UPSCALER", "SHADOWS", "SHADOW_RES", "SHADOW_DIST", "DIST_BLUR", "TEX_ANISO", "TEX_MIPS", "BACK_BUFFERS" };
+    static const char* const g[] = { "RES_SCALE", "UPSCALER", "SHADOWS", "SHADOW_RES", "SHADOW_DIST", "DIST_BLUR", "DIST_FOG", "COLOR_FILTER", "BLOOM", "CUTSCENE_BARS", "TEX_ANISO", "TEX_MIPS", "BACK_BUFFERS" };
     for (int i = 0; i < (int)(sizeof g / sizeof g[0]); i++) if (!strcmp(k, g[i])) return 1;
     return 0;
 }
@@ -758,10 +762,11 @@ static int mi_tab(int i)
     if (i >= MOD_0) return *k ? TAB_MODS : -1;
     if (!strncmp(k, "PAD_", 4) || !strcmp(k, "KBM_GLYPHS")) return TAB_CONTROLS;
     for (int v = 0; v < (int)(sizeof video / sizeof video[0]); v++) if (!strcmp(k, video[v])) return TAB_VIDEO;
+    if (!strcmp(k, "DIST_BLUR") || !strcmp(k, "DIST_FOG") || !strcmp(k, "COLOR_FILTER") || !strcmp(k, "BLOOM") || !strcmp(k, "CUTSCENE_BARS")) return TAB_EFFECTS;
     if (mi_live_gfx(k) || strstr(k, "LOD") || !strcmp(k, "BLOCK_SLOTS") || !strcmp(k, "HIDE_LAST") || !strcmp(k, "MAP_ICONS") || !strcmp(k, "CAR_PARK_SCALE")) return TAB_GRAPHICS;
     return TAB_GENERAL;
 }
-static int tab_side(int t) { return t == TAB_VIDEO || t == TAB_GRAPHICS || t == TAB_MODS; }
+static int tab_side(int t) { return t == TAB_VIDEO || t == TAB_GRAPHICS || t == TAB_EFFECTS || t == TAB_MODS; }
 static int mi_restart(int i)   /* resolution and upscaler wait for the next start while FSR frame generation runs */
 {
     return s_mi[i].restart || ((!strcmp(s_mi[i].key, "RES_SCALE") || !strcmp(s_mi[i].key, "UPSCALER") || !strcmp(s_mi[i].key, "BACK_BUFFERS")) && rsx_gfxset_fixed());
@@ -783,6 +788,10 @@ static const char* mi_help(int i)
         { "SHADOWS",         "Off puts everything in full light. Only for comparing or very weak GPUs." },
         { "SHADOW_RES",      "Finer shadows: thin things like power lines keep theirs. Costs GPU time." },
         { "SHADOW_DIST",     "Sharper shadows reach further out. The nearer ones get coarser by the same factor, so raise Shadow Quality too. Costs CPU time." },
+        { "DIST_FOG", "Off shows the far city clearly. You also see where it ends: objects popping in and a hard line on the water." },
+        { "COLOR_FILTER", "Off keeps full colour instead of the washed-out look, which grows stronger with distance." },
+        { "BLOOM", "Off removes the glow around lamps, signs and other bright things. The night looks cleaner, above all on OLED screens." },
+        { "CUTSCENE_BARS", "Off removes the black strips at the top and bottom of cutscenes. You may see things that were meant to be hidden." },
         { "DIST_BLUR",       "No Haze keeps the far blur but not the glow it puts around nearer things. Off shows the distance sharp, objects popping in too." },
         { "TEX_ANISO",       "Sharper ground and walls seen at a flat angle." },
         { "TEX_MIPS",        "Off = distant surfaces shimmer. Only for comparing." },
