@@ -11,6 +11,8 @@
 #include <array>
 #include <map>
 #include <set>
+#include <memory>
+#include <unordered_map>
 #include "rsx_rt_light.h"
 #include "rsx_rt.h"
 #include "rsx_rt_geo.h"
@@ -60,8 +62,10 @@ const char* const kHlsl =
     "        else cls = ratio < 1.25 ? 7u : ratio < 2.0 ? 8u : 9u;\n"
     "        if (cls >= 1 && cls <= 6 && (id.x & 3) == 0 && (id.y & 3) == 0) {\n"
     "          const uint iid = q.CommittedInstanceID();\n"
+    "          if (iid >= 0x400000u && iid < 0x800000u) stats.InterlockedAdd(256 + 32768 + (iid - 0x400000u) * 8 + (cls == 1 ? 4 : 0), 1);\n"
+    "          else {\n"
     "          const uint slot = iid >= 0x800000u ? min(q.CommittedGeometryIndex(), 4000u) : 4001u + min(iid, 90u);\n"
-    "          stats.InterlockedAdd(256 + (cls == 1 ? 4096u + slot : slot) * 4, 1);\n"
+    "          stats.InterlockedAdd(256 + (cls == 1 ? 4096u + slot : slot) * 4, 1); }\n"
     "        }\n"
     "      } else cls = 10;\n"
     "    }\n"
@@ -96,7 +100,15 @@ std::vector<GeoDraw> s_draws; uint32_t s_cur_frame = 0xFFFFFFFFu;
 struct Part { uint32_t vs, fp, nv, flags; int stage, lost; uint64_t last_ok; };
 std::map<uint64_t, Part> s_parts; uint64_t s_part_key = 0, s_builds = 0; uint32_t s_cast_pass = 0, s_cast_log = 0; uint32_t s_part_lines = 0;
 std::vector<float> s_cams;   /* one 4x4 camera per G-buffer draw that reads c263..c266 */
-struct GuestDraw { uint32_t ea; int rigid; float m[12], c[16]; };
+struct GuestDraw { uint32_t ea; int placed, rigid; float m[12], c[16]; };
+std::shared_ptr<const RtCitySnap> s_city;            /* RT_CITY: the city as of this frame */
+std::unordered_map<uint32_t, uint32_t> s_mat_flags;  /* material -> 1 solid (any draw so far wrote depth without a cut-out), 2 not */
+uint32_t s_city_skipped = 0, s_city_why[4] = {0, 0, 0, 0};   /* captured because: not a city list, moving, cut-out, not ready */
+/* Things the game keeps in memory but does not show (a wreck to swap in, a shutter that is open) must not cast shadows
+ * either. Per placed piece (uid): pixels where it stands in front of what is seen, and where it is what is seen. */
+constexpr uint32_t kCityHit = 524288;
+std::vector<uint8_t> s_ghost;     /* by uid: low 4 bits strikes, 0x10 left out, 0x20 was brought back once */
+uint32_t s_ghosts = 0, s_uid_top = 0;
 std::vector<GuestDraw> s_guest;   /* RT_CITY_VIEW: this frame's G-buffer draws by guest index list */
 uint32_t s_skip[7] = {0, 0, 0, 0, 0, 0, 0}; int s_failed = 0;
 
@@ -105,13 +117,15 @@ const UINT kRing = 8;
 Set s_set[3]; uint32_t s_frame = 0;
 ID3D12Resource* s_out = nullptr; uint32_t s_ow = 0, s_oh = 0; D3D12_RESOURCE_STATES s_out_st = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 ID3D12Resource* s_stats = nullptr; ID3D12Resource* s_rb[3] = {}; uint32_t s_stats_prev[12] = {};
-constexpr uint32_t kHit = 8192;   /* per-geometry pixel counts, cleared every time: 0.. in front of what is seen, 4096.. matching it */
+constexpr uint32_t kHit = 8192;   /* followed by 2 x kCityHit counters for the city */
+                 /* per-geometry pixel counts, cleared every time: 0.. in front of what is seen, 4096.. matching it */
 /* Geometry that is never seen: the game submits it, but the camera looks straight through it. Once caught it is left out
  * of the ray scene altogether, on screen or off. Seeded with two such pieces found by the RT-HIT log. RT_BAN=0: off. */
 std::set<uint64_t> s_banned = { 0xeb0699694c1000f0ull, 0xeb0699694c1001a4ull };
 std::map<uint64_t, int> s_strikes;
 bool ban_on() { static int on = -1; if (on < 0) { const char* e = getenv("RT_BAN"); on = (e && *e == '0') ? 0 : 1; } return on != 0; }
 ID3D12Resource* s_hit_rb[3] = {}; ID3D12Resource* s_hit_zero = nullptr;
+constexpr uint32_t kHitBytes = kHit * 4 + kCityHit * 8;
 struct HitName { uint64_t key; uint32_t vcount, flags; };
 std::vector<HitName> s_hit_names[3];
 SkinSet s_skin[3]; uint32_t s_skin_frame = 0, s_skin_batch = 0xFFFFFFFFu; SkinSet* s_skin_cur = nullptr; int s_skin_on = -1;
@@ -206,12 +220,12 @@ bool build_pipeline()
     hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(s_dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&s_heap)))) return false;
     s_inc = s_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    s_stats = make_buffer(256 + kHit * 4, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    s_stats = make_buffer(256 + kHitBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (!s_stats) return false;
-    s_hit_zero = make_buffer(kHit * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-    for (int i = 0; i < 3; i++) s_hit_rb[i] = make_buffer(kHit * 4, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+    s_hit_zero = make_buffer(kHitBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    for (int i = 0; i < 3; i++) s_hit_rb[i] = make_buffer(kHitBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!s_hit_zero || !s_hit_rb[0] || !s_hit_rb[1] || !s_hit_rb[2]) return false;
-    { void* z = nullptr; if (SUCCEEDED(s_hit_zero->Map(0, nullptr, &z))) { memset(z, 0, kHit * 4); s_hit_zero->Unmap(0, nullptr); } }
+    { void* z = nullptr; if (SUCCEEDED(s_hit_zero->Map(0, nullptr, &z))) { memset(z, 0, kHitBytes); s_hit_zero->Unmap(0, nullptr); } }
     for (int i = 0; i < 3; i++) { s_rb[i] = make_buffer(256, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST); if (!s_rb[i]) return false; }
     return true;
 }
@@ -306,7 +320,7 @@ bool build_skin_pipeline()
 void new_frame(uint32_t frame)
 {
     if (frame == s_cur_frame) return;
-    s_draws.clear(); s_cams.clear(); s_guest.clear(); s_cur_frame = frame; for (auto& x : s_skip) x = 0;
+    s_draws.clear(); s_cams.clear(); s_guest.clear(); s_city = rsx_rt_city_snapshot(); s_city_skipped = 0; for (auto& x : s_city_why) x = 0; s_cur_frame = frame; for (auto& x : s_skip) x = 0;
 }
 
 /* stream output (clip space) -> world positions, for every animated draw of this frame */
@@ -411,19 +425,20 @@ void city_build(ID3D12GraphicsCommandList4* cl, const RtCitySnap& s)
 
 /* The game draws relative to its camera. A draw whose index list belongs to a city piece must sit at one of that
  * piece's placements minus the camera position: every such pair proposes a position, and the draws vote. */
-void city_camera(const RtCitySnap& s, const float* iGc, uint32_t* drawn, uint32_t* known, uint32_t* agree)
+struct CityFit { uint32_t drawn, known, agree, exact, second; float second_off[3]; };
+void city_camera(const RtCitySnap& s, const float* iGc, CityFit& fit)
 {
     struct Cand { int n; float p[3]; uint32_t last; };
     std::map<std::array<long, 3>, Cand> votes;
-    *drawn = (uint32_t)s_guest.size(); *known = 0; *agree = 0;
-    uint32_t looked = 0, no = 0;
+    std::vector<std::array<float, 3>> said;   /* every position proposed */
+    memset(&fit, 0, sizeof fit);
+    fit.drawn = (uint32_t)s_guest.size();
+    std::vector<RtCityDraw> where; where.reserve(s_guest.size());
+    std::vector<uint32_t> of; of.reserve(s_guest.size());
     for (const GuestDraw& d : s_guest) {
-        no++;
-        auto f = s.by_idx.find(d.ea);
-        if (f == s.by_idx.end()) continue;
-        (*known)++;
-        float t[12];
-        if (d.rigid) memcpy(t, d.m, sizeof t);
+        if (!d.placed) continue;
+        RtCityDraw rd; rd.ea = d.ea; float* t = rd.m;
+        if (d.rigid) memcpy(t, d.m, sizeof rd.m);
         else {
             if (!iGc) continue;
             float M[16];
@@ -435,52 +450,138 @@ void city_camera(const RtCitySnap& s, const float* iGc, uint32_t* drawn, uint32_
             if (!(fabsf(k) > 1e-3f)) continue;
             for (int q = 0; q < 12; q++) t[q] = M[q] / k;
         }
-        auto first = s.first.find(f->second);
-        if (first == s.first.end()) continue;
-        for (size_t i = first->second; i < s.inst.size() && s.inst[i].piece == f->second && i < first->second + 64 && looked < 300000; i++) {
-            const float* w = s.inst[i].m;
-            float diff = 0.0f;
-            for (int q = 0; q < 12; q++) if ((q & 3) != 3) diff = fmaxf(diff, fabsf(w[q] - t[q]));
-            looked++;
-            if (diff > 0.02f) continue;
-            const float p[3] = { w[3] - t[3], w[7] - t[7], w[11] - t[11] };
-            const std::array<long, 3> key = { lroundf(p[0] / 25.0f), lroundf(p[1] / 25.0f), lroundf(p[2] / 25.0f) };
-            Cand& c = votes[key];
-            if (c.last == no) continue;   /* one vote per draw and place */
-            if (!c.n) memcpy(c.p, p, sizeof p);
-            c.n++; c.last = no;
+        where.push_back(rd);
+        auto f = s.by_idx.find(d.ea);
+        of.push_back(f == s.by_idx.end() ? 0xFFFFFFFFu : f->second.piece);
+        fit.known += f != s.by_idx.end();
+    }
+    /* first only positions near the last one (cheap); all of them if that finds too little */
+    for (int pass = s_have_campos ? 0 : 1; pass < 2; pass++) {
+        votes.clear(); said.clear();
+        uint32_t looked = 0; int most = 0;
+        for (uint32_t n = 0; n < where.size(); n++) {
+            if (of[n] == 0xFFFFFFFFu) continue;
+            auto first = s.first.find(of[n]);
+            if (first == s.first.end()) continue;
+            if (first->second + 128 < s.inst.size() && s.inst[first->second + 128].piece == of[n]) continue;   /* everywhere: says little */
+            const float* t = where[n].m;
+            for (size_t i = first->second; i < s.inst.size() && s.inst[i].piece == of[n] && looked < 400000; i++) {
+                const float* w = s.inst[i].m;
+                looked++;
+                const float p[3] = { w[3] - t[3], w[7] - t[7], w[11] - t[11] };
+                if (!pass && (fabsf(p[0] - s_campos[0]) > 500.0f || fabsf(p[1] - s_campos[1]) > 500.0f || fabsf(p[2] - s_campos[2]) > 500.0f)) continue;
+                float diff = 0.0f;
+                for (int q = 0; q < 12; q++) if ((q & 3) != 3) diff = fmaxf(diff, fabsf(w[q] - t[q]));
+                if (diff > 0.02f) continue;
+                const std::array<long, 3> key = { lroundf(p[0] / 25.0f), lroundf(p[1] / 25.0f), lroundf(p[2] / 25.0f) };
+                Cand& c = votes[key];
+                said.push_back({ p[0], p[1], p[2] });
+                if (c.last == n + 1) continue;   /* one vote per draw and place */
+                if (!c.n) memcpy(c.p, p, sizeof p);
+                c.n++; c.last = n + 1;
+                if (c.n > most) most = c.n;
+            }
+        }
+        if (most >= 12) break;
+    }
+    const Cand* world = nullptr;
+    for (auto& kv : votes) if (!world || kv.second.n > world->n) world = &kv.second;
+    static int lost = 0;
+    if (world && world->n >= 3) {
+        /* That is good to 25 cm; the city must not shake by even a few. Some draws carry last frame's matrix, so take the
+         * position most of them agree on to half a centimetre, then the average around it. */
+        std::map<std::array<long, 3>, int> fine; std::array<long, 3> top = {0, 0, 0}; int tn = 0;
+        for (const auto& p : said) {
+            if (fabsf(p[0] - world->p[0]) > 40.0f || fabsf(p[1] - world->p[1]) > 40.0f || fabsf(p[2] - world->p[2]) > 40.0f) continue;
+            const std::array<long, 3> key = { lroundf(p[0] * 2.0f), lroundf(p[1] * 2.0f), lroundf(p[2] * 2.0f) };
+            const int c = ++fine[key];
+            if (c > tn) { tn = c; top = key; }
+        }
+        double sum[3] = {0, 0, 0}; int cnt = 0, near_n = 0;
+        for (const auto& p : said) {
+            const float dx = fabsf(p[0] - top[0] * 0.5f), dy = fabsf(p[1] - top[1] * 0.5f), dz = fabsf(p[2] - top[2] * 0.5f);
+            if (dx < 40.0f && dy < 40.0f && dz < 40.0f) near_n++;
+            if (dx < 1.0f && dy < 1.0f && dz < 1.0f) { for (int k = 0; k < 3; k++) sum[k] += p[k]; cnt++; }
+        }
+        for (int k = 0; k < 3; k++) s_campos[k] = cnt ? (float)(sum[k] / cnt) : world->p[k];
+        fit.exact = near_n ? 100u * (uint32_t)cnt / (uint32_t)near_n : 0;
+        s_have_campos = true; lost = 0; fit.agree = (uint32_t)world->n;
+        for (auto& kv : votes) {   /* a strong second opinion means something is still placed wrongly: report where */
+            const float dx = kv.second.p[0] - world->p[0], dy = kv.second.p[1] - world->p[1], dz = kv.second.p[2] - world->p[2];
+            if (dx * dx + dy * dy + dz * dz < 60.0f * 60.0f || kv.second.n <= (int)fit.second) continue;
+            fit.second = (uint32_t)kv.second.n; fit.second_off[0] = dx; fit.second_off[1] = dy; fit.second_off[2] = dz;
+        }
+    } else if (++lost > 3) s_have_campos = false;   /* rather nothing than the city in the wrong place */
+    if (fit.agree >= 10 && s_ghosts && s_cur_frame % 16 == 0) {   /* the game does draw it now: bring it back, once */
+        for (uint32_t n = 0; n < where.size(); n++) {
+            auto first = of[n] == 0xFFFFFFFFu ? s.first.end() : s.first.find(of[n]);
+            if (first == s.first.end()) continue;
+            const float* t = where[n].m;
+            for (size_t i = first->second; i < s.inst.size() && s.inst[i].piece == of[n] && i < first->second + 512; i++) {
+                const uint32_t u = s.inst[i].uid; const float* w = s.inst[i].m;
+                if (u >= s_ghost.size() || (s_ghost[u] & 0x30) != 0x10) continue;
+                if (fabsf(w[3] - t[3] - s_campos[0]) > 2.0f || fabsf(w[7] - t[7] - s_campos[1]) > 2.0f || fabsf(w[11] - t[11] - s_campos[2]) > 2.0f) continue;
+                s_ghost[u] = 0x20; s_ghosts--;
+            }
         }
     }
-    const Cand* best = nullptr;
-    for (auto& kv : votes) if (!best || kv.second.n > best->n) best = &kv.second;
-    if (best && best->n >= 3) { memcpy(s_campos, best->p, sizeof s_campos); s_have_campos = true; *agree = (uint32_t)best->n; }
+    static uint32_t steady = 0;
+    steady = fit.agree >= 40 ? steady + 1 : 0;
+    if (steady > 900 && rsx_rt_city_snap_wanted()) {   /* well into play */
+        for (RtCityDraw& d : where) for (int k = 0; k < 3; k++) d.m[k * 4 + 3] += s_campos[k];
+        rsx_rt_city_snap(s_campos, where);
+    }
+}
+
+/* materials the effects must not see as solid: cut-out textures (fences, leaves), decals */
+bool city_leaves_out(uint32_t mat)
+{
+    auto m = s_mat_flags.find(mat);
+    return m != s_mat_flags.end() && m->second == 2u;
 }
 
 /* the whole loaded city, moved into the camera's space, as instances for the top-level structure */
 void city_instances(ID3D12GraphicsCommandList4* cl, const float* iGc, std::vector<D3D12_RAYTRACING_INSTANCE_DESC>& out)
 {
-    std::shared_ptr<const RtCitySnap> s = rsx_rt_city_snapshot();
+    const std::shared_ptr<const RtCitySnap> s = s_city;
     if (!s) return;
+    const bool view = rsx_rt_city_view() != 0;
+    LARGE_INTEGER t0, t1, tf; QueryPerformanceCounter(&t0); QueryPerformanceFrequency(&tf);
     city_build(cl, *s);
-    uint32_t drawn = 0, known = 0, agree = 0;
-    city_camera(*s, iGc, &drawn, &known, &agree);
+    CityFit fit;
+    city_camera(*s, iGc, fit);
     size_t added = 0, waiting = 0;
     if (s_have_campos) {
         out.reserve(out.size() + s->inst.size());
         for (const RtCityInst& in : s->inst) {
+            if (in.far_only) continue;
+            if (!view) {
+                const float dx = in.c[0] - s_campos[0], dy = in.c[1] - s_campos[1], dz = in.c[2] - s_campos[2];
+                const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+                if (d - in.r > 35000.0f || in.r < d * 0.003f) continue;   /* out of reach of any effect, or a speck */
+                if (city_leaves_out(in.mat)) continue;
+            }
             if (in.piece >= s_cblas.size() || !s_cblas[in.piece]) { waiting++; continue; }
+            if (in.uid < kCityHit && in.uid >= s_uid_top) s_uid_top = in.uid + 1;
+            if (in.uid < s_ghost.size() && (s_ghost[in.uid] & 0x10)) continue;
             D3D12_RAYTRACING_INSTANCE_DESC id = {};
             memcpy(id.Transform, in.m, sizeof id.Transform);
             for (int r = 0; r < 3; r++) id.Transform[r][3] = in.m[r * 4 + 3] - s_campos[r];
-            id.InstanceID = 89; id.InstanceMask = 0x04; id.AccelerationStructure = s_cblas[in.piece];
+            id.InstanceID = in.uid < kCityHit ? 0x400000u + in.uid : 89; id.InstanceMask = view ? 0x04 : 0x01; id.AccelerationStructure = s_cblas[in.piece];
             out.push_back(id); added++;
         }
     }
-    static uint32_t tick = 0;
-    if ((tick++ % 180) == 0)
-        fprintf(stderr, "[RT-CITY] frame %u: %zu placements in the ray traced scene (%zu waiting to be built) | camera %s(%.0f %.0f %.0f): "
-                        "%u of %u G-buffer draws are known city pieces, %u agree%c",
-                s_cur_frame, added, waiting, s_have_campos ? "" : "NOT FOUND ", s_campos[0], s_campos[1], s_campos[2], known, drawn, agree, 10);
+    QueryPerformanceCounter(&t1);
+    static uint32_t tick = 0; static double ms = 0; ms += 1000.0 * (double)(t1.QuadPart - t0.QuadPart) / (double)tf.QuadPart;
+    if ((tick++ % 180) == 0) {
+        fprintf(stderr, "[RT-CITY] frame %u: %zu placements in the ray traced scene (%zu waiting to be built) | "
+                        "camera %s(%.0f %.0f %.0f): %u of %u G-buffer draws are placed city pieces, %u agree (%u%% of them to a centimetre); next best %u, off by (%.0f %.0f %.0f)%c",
+                s_cur_frame, added, waiting, s_have_campos ? "" : "NOT FOUND ", s_campos[0], s_campos[1], s_campos[2],
+                fit.known, fit.drawn, fit.agree, fit.exact, fit.second, fit.second_off[0], fit.second_off[1], fit.second_off[2], 10);
+        fprintf(stderr, "[RT-CITY]   %u draws not captured (in the city), %zu still captured (%u not city lists, %u moving or vehicles, %u cut-outs, %u not ready); %u hidden pieces left out; %.2f ms per frame here%c",
+                s_city_skipped, s_draws.size(), s_city_why[0], s_city_why[1], s_city_why[2], s_city_why[3], s_ghosts, tick > 1 ? ms / 180.0 : ms, 10);
+        ms = 0;
+    }
 }
 
 constexpr int kPts = 6;   /* vertices sampled per part: first, last and four in between */
@@ -907,13 +1008,37 @@ extern "C" void rsx_rt_geo_note_camera(uint32_t frame, const float c[16])
     if (s_cams.size() < 16u * 8192u) s_cams.insert(s_cams.end(), c, c + 16);
 }
 
-extern "C" void rsx_rt_geo_note_guest(uint32_t frame, uint32_t idx_ea, int rigid, const float m[12], const float c[16])
+extern "C" void rsx_rt_geo_note_guest(uint32_t frame, uint32_t idx_ea, int placed, int rigid, const float m[12], const float c[16], uint32_t flags)
 {
-    if (!rsx_rt_geo_enabled() || !idx_ea || !rsx_rt_city_view()) return;
+    if (!rsx_rt_geo_enabled() || !idx_ea || !rsx_rt_city_active()) return;
     new_frame(frame);
+    if (s_city) {
+        auto f = s_city->by_idx.find(idx_ea);
+        if (f != s_city->by_idx.end()) {   /* solid once is solid for good: some materials are drawn again without depth */
+            if (s_mat_flags.size() > 20000) s_mat_flags.clear();
+            const bool solid = (flags & 1u) && !(flags & 32u) && (!(flags & 2u) || g.alpha);
+            uint32_t& st = s_mat_flags[f->second.mat];
+            if (solid) st = 1u; else if (!st) st = 2u;
+        }
+    }
     if (s_guest.size() >= 16384) return;
-    GuestDraw d; d.ea = idx_ea; d.rigid = rigid; memcpy(d.m, m, sizeof d.m); memcpy(d.c, c, sizeof d.c);
+    GuestDraw d; d.ea = idx_ea; d.placed = placed; d.rigid = rigid; memcpy(d.m, m, sizeof d.m);
+    if (placed) memcpy(d.c, c, sizeof d.c); else memset(d.c, 0, sizeof d.c);
     s_guest.push_back(d);
+}
+
+extern "C" int rsx_rt_geo_city_has(uint32_t frame, uint32_t idx_ea)
+{
+    if (!idx_ea || !rsx_rt_city_active() || rsx_rt_city_view()) return 0;
+    new_frame(frame);
+    if (!s_city || !s_have_campos) return 0;
+    auto f = s_city->by_idx.find(idx_ea);
+    if (s_city->moving.count(idx_ea)) { s_city_why[1]++; return 0; }
+    if (f == s_city->by_idx.end()) { s_city_why[0]++; return 0; }
+    if (city_leaves_out(f->second.mat)) { s_city_why[2]++; return 0; }
+    if (!s_city->first.count(f->second.piece) || f->second.piece >= s_cblas.size() || !s_cblas[f->second.piece]) { s_city_why[3]++; return 0; }
+    s_city_skipped++;
+    return 1;
 }
 
 extern "C" void rsx_rt_geo_note_skipped(uint32_t frame, int why)
@@ -942,7 +1067,7 @@ extern "C" ID3D12Resource* rsx_rt_geo_run(ID3D12GraphicsCommandList* cl0, ID3D12
                                            uint32_t w, uint32_t h, const float cam[16], const float inv_cam[16], float jx, float jy)
 {
     s_tlas_va = 0;
-    if (!rsx_rt_geo_enabled() || !s_dev || !cl0 || !depth || !color || s_draws.empty()) return nullptr;
+    if (!rsx_rt_geo_enabled() || !s_dev || !cl0 || !depth || !color || (s_draws.empty() && !(s_city && !s_guest.empty()))) return nullptr;
     if (!s_dev5 && FAILED(s_dev->QueryInterface(IID_PPV_ARGS(&s_dev5)))) { fail("DXR device", 0); return nullptr; }
     ID3D12GraphicsCommandList4* cl = nullptr;
     if (FAILED(cl0->QueryInterface(IID_PPV_ARGS(&cl))) || !cl) { fail("DXR command list", 0); return nullptr; }
@@ -1069,7 +1194,9 @@ extern "C" ID3D12Resource* rsx_rt_geo_run(ID3D12GraphicsCommandList* cl0, ID3D12
         const float one[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
         blas.push_back(b); inst_draw.push_back(members[gr][0]); xf.insert(xf.end(), one, one + 12);
     }
-    if (blas.empty()) return nullptr;
+    if (rsx_rt_city_active()) city_instances(cl, have_gc ? iGc : nullptr, remembered);
+    if (blas.empty() && remembered.empty()) return nullptr;
+    if (!res_total) res_total = scr_total = 256;   /* nothing but the city: the buffers must still exist */
     if (rsx_rt_light_casters() && (s_cast_log++ % 120) == 0) {
         uint32_t got = 0, all = 0;
         for (const GeoDraw& d : s_draws) all += d.kind == 4;
@@ -1096,12 +1223,11 @@ extern "C" ID3D12Resource* rsx_rt_geo_run(ID3D12GraphicsCommandList* cl0, ID3D12
             p.stage = 0;
         }
     }
-    if (rsx_rt_city_view()) city_instances(cl, have_gc ? iGc : nullptr, remembered);
     /* the geometry descs live inside the vector: build from stable copies */
     const UINT64 inst_bytes = (UINT64)(blas.size() + remembered.size()) * sizeof(D3D12_RAYTRACING_INSTANCE_DESC);
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS tin = {};
     tin.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
-    tin.Flags = rsx_rt_city_view() ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD   /* tens of thousands of instances */
+    tin.Flags = rsx_rt_city_active() ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD   /* tens of thousands of instances */
                                    : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
     tin.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY; tin.NumDescs = (UINT)(blas.size() + remembered.size());
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO tpi = {};
@@ -1195,7 +1321,7 @@ extern "C" ID3D12Resource* rsx_rt_geo_run(ID3D12GraphicsCommandList* cl0, ID3D12
     cl->SetComputeRootDescriptorTable(3, g2);
     cl->SetComputeRootUnorderedAccessView(4, s_stats->GetGPUVirtualAddress());
     transition(cl, s_stats, s_stats_st, D3D12_RESOURCE_STATE_COPY_DEST);
-    cl->CopyBufferRegion(s_stats, 256, s_hit_zero, 0, kHit * 4);
+    cl->CopyBufferRegion(s_stats, 256, s_hit_zero, 0, kHitBytes);
     transition(cl, s_stats, s_stats_st, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     cl->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
     uav_barrier(cl, s_stats);
@@ -1205,7 +1331,7 @@ extern "C" ID3D12Resource* rsx_rt_geo_run(ID3D12GraphicsCommandList* cl0, ID3D12
     {
         const int old = (s_frame + 1) % 3;
         static uint32_t last = 0;
-        void* hp = nullptr; D3D12_RANGE hr = { 0, kHit * 4 };
+        void* hp = nullptr; D3D12_RANGE hr = { 0, kHitBytes };
         if (g.debug && s_frame > 4 && s_frame - last >= 20 && SUCCEEDED(s_hit_rb[old]->Map(0, &hr, &hp))) {
             const uint32_t* c = (const uint32_t*)hp;
             const uint32_t pix = (w / 4) * (h / 4);
@@ -1246,9 +1372,28 @@ extern "C" ID3D12Resource* rsx_rt_geo_run(ID3D12GraphicsCommandList* cl0, ID3D12
                         world_forget();
                     }
                 }
+            if (s_city && s_have_campos) {   /* the same for the city, piece by piece */
+                if (s_ghost.size() < kCityHit) s_ghost.resize(kCityHit, 0);
+                const uint32_t* cc = c + kHit;
+                std::vector<uint32_t> out_u; uint64_t front = 0;
+                for (uint32_t u = 0; u < s_uid_top; u++) {
+                    const uint32_t f = cc[u * 2], m = cc[u * 2 + 1];
+                    if (!(f | m)) continue;
+                    front += f;
+                    if (f >= 24 && f > 8 * m) out_u.push_back(u);
+                    else if (m > 8 && m > f) s_ghost[u] &= 0xF0;
+                }
+                if (front * 3 < pix)   /* more than that: the camera is out of step, not these pieces */
+                    for (uint32_t u : out_u) {
+                        if (s_ghost[u] & 0x10) continue;
+                        const uint8_t n = (uint8_t)((s_ghost[u] & 0x0F) + 1);
+                        s_ghost[u] = (uint8_t)((s_ghost[u] & 0x20) | (n >= 3 ? 0x10 : n));
+                        s_ghosts += n >= 3;
+                    }
+            }
             D3D12_RANGE nw = {0, 0}; s_hit_rb[old]->Unmap(0, &nw);
         }
-        cl->CopyBufferRegion(s_hit_rb[s_frame % 3], 0, s_stats, 256, kHit * 4);
+        cl->CopyBufferRegion(s_hit_rb[s_frame % 3], 0, s_stats, 256, kHitBytes);
         s_hit_names[s_frame % 3].clear();
         for (uint32_t i : members[0]) s_hit_names[s_frame % 3].push_back({ s_draws[i].key, s_draws[i].vcount, s_draws[i].flags });
     }

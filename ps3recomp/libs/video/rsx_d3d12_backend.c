@@ -7934,7 +7934,7 @@ static void vp_record_cb(u32 slot, int vs_idx, const D3D12DrawRecord* dr)
         if (wdr->geo_has_cam) memcpy(wdr->geo_cam, wdr->geo_c, sizeof wdr->geo_cam);
         wdr->geo_rigid = wdr->geo_kind == 1;
         wdr->geo_guest = 0;
-        if (wdr->geo_has_cam) {
+        if (rsx_rt_geo_enabled()) {
             extern u32 cellGcmResolveLocated(int local, u32 offset);
             wdr->geo_guest = cellGcmResolveLocated((st->index_array_dma & 0xF) == 0, st->index_array_offset);
         }
@@ -11373,8 +11373,8 @@ static void render_frame_exec(void)
                     const int mrt = dr_num_rts(dr) && (dr->rt_mrt[0] | dr->rt_mrt[1] | dr->rt_mrt[2]);
                     if (mrt) { gz = dr->zeta_off; gw = dr->rt_w; gh = dr->rt_h; }
                     rt_take = dr->geo_kind && (mrt || (gw && (dr->geo_flags & 1u) && dr->zeta_off == gz && dr->rt_w == gw && dr->rt_h == gh));
-                    if (rt_take && dr->geo_has_cam && dr->geo_guest)   /* RT_CITY_VIEW: finds the camera in the world */
-                        rsx_rt_geo_note_guest(s_rf_frame_no, dr->geo_guest, dr->geo_rigid, dr->geo_m, dr->geo_cam);
+                    if (rt_take && dr->geo_guest)   /* RT_CITY: finds the camera in the world */
+                        rsx_rt_geo_note_guest(s_rf_frame_no, dr->geo_guest, dr->geo_has_cam, dr->geo_rigid, dr->geo_m, dr->geo_cam, dr->geo_flags);
                     if (rt_take && (dr->geo_flags & 32u)) {   /* decal box */
                         static int keep = -1; static u32 left_out = 0;
                         if (keep < 0) { const char* e = getenv("RT_DECALS"); keep = (e && *e && *e != '0') ? 1 : 0; }
@@ -11391,7 +11391,8 @@ static void render_frame_exec(void)
                 if (rt_take)
                 {
                     if (dr->geo_has_cam) rsx_rt_geo_note_camera(s_rf_frame_no, dr->geo_cam);
-                    if (dr->geo_kind != 3) geo_note_replay(dr);
+                    if (rsx_rt_geo_city_has(s_rf_frame_no, dr->geo_guest)) { }   /* part of the city: already there */
+                    else if (dr->geo_kind != 3) geo_note_replay(dr);
                     else if (skin_replay(dr)) { cmd_pso(dpso ? dpso : vpso); s_skin_why = 5; }
                     {   const u32 vh = (dr->vs_idx >= 0 && dr->vs_idx < s_d3d.vp_vs_n) ? s_d3d.vp_vs[dr->vs_idx].hash : 0;
                         const u32 pn = dr->index_count ? dr->index_count : dr->vertex_count;

@@ -52,7 +52,9 @@ void rsx_rt_part_note(uint64_t key, int stage, uint32_t vs_hash, uint32_t fp_add
 void rsx_rt_geo_note_camera(uint32_t frame, const float c[16]);   /* a G-buffer draw's camera matrix */
 /* RT_CITY_VIEW: which index list a G-buffer draw uses (guest address) and where it was drawn (rigid: m, else its camera
  * matrix). Matching this with the city's placements gives the game camera's position in the world. */
-void rsx_rt_geo_note_guest(uint32_t frame, uint32_t idx_ea, int rigid, const float m[12], const float c[16]);
+void rsx_rt_geo_note_guest(uint32_t frame, uint32_t idx_ea, int placed, int rigid, const float m[12], const float c[16], uint32_t flags);
+/* RT_CITY=2: is this draw's geometry already in the ray traced scene as part of the city? Then it need not be captured. */
+int rsx_rt_geo_city_has(uint32_t frame, uint32_t idx_ea);
 
 /* Draws rsx_rt_geo_classify cannot place (characters among them), kind 3: taken from what the vertex program outputs. The renderer draws
  * each one a second time with stream output into the space handed out here (nothing is rasterized); the run below turns
