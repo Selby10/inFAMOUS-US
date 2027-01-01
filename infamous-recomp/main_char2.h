@@ -141,6 +141,21 @@ inline bool c_still(ppu_context* c, uint32_t b)   /* func_00351360: the body doe
     if (c_fn(b, 8) != PGM(0x351360)) return c_vcall(c, b, 8) & 0xFF; if (rd8(b + 8)) return false;
     const uint32_t G = rd32(PGM(0x0078BFC0u) - 0x7AF4); return jlen2(ldg(b + 0x10)) < rdf(G - 0x7FC4) && jlen2(ldg(b + 0x20)) < rdf(G - 0x7FBC);
 }
+/* What moves by itself (trains, lifts, doors) is put to sleep after one step in which it stood still, and does not wake by itself. From rest a train goes
+ * 0.28 cm in its first 1/30 s, but 0.017 cm in 1/120 s: less than its place on the track can hold, so at high frame rates it never starts. Here it has to
+ * stand still for 1/30 s of the world's time. The body's word +C, which the game does not use, holds since when (1440 a second).
+ * Found by the other inFAMOUS port of SamiEnazi (MIT licence). HIGH_FPS_FIX=0 = as before. */
+static const bool s_rest_fix = [] { const char* e = getenv("HIGH_FPS_FIX"); return !(e && *e == '0'); }();
+inline bool c_rests(ppu_context* c, uint32_t o, uint32_t b)
+{
+    const bool still = c_still(c, b); if (!s_rest_fix || rd32(o + 0xA8) != 1 || c_fn(b, 8) != PGM(0x351360)) return still;
+    if (!still) { if (rd32(b + 0xC)) wk_w32(b + 0xC, 0); return false; }
+    const uint32_t K = rd32(rd32(PGM(0x0078BFC0u) - 0x7AF4) - 0x7FF0); const float f = rdf(K + 8) * 1440.0f; if (!(f >= 0.0f && f < 44.0f)) return true;   /* the clock: +4 ticks, +8 the frame's length */
+    const uint32_t now = rd32(K + 4), begins = now - (uint32_t)(f + 0.5f); uint32_t since = rd32(b + 0xC);
+    if (!since || (int32_t)(begins - since) > 96 || (int32_t)(begins - since) < -2) { since = begins ? begins : 1; wk_w32(b + 0xC, since); }
+    if (now - since < 47) return false;
+    wk_w32(b + 0xC, 0); return true;
+}
 inline uint32_t c_under(ppu_context* c, uint32_t o)   /* what it rides on, unless that sleeps */
 {
     const uint32_t f = c_fn(o, 0x70); if (f != PGM(0x354780) && f != PGM(0x2ACC78)) return c_vcall(c, o, 0x70);
@@ -152,7 +167,7 @@ void c_state(ppu_context* c, uint32_t o)   /* func_00354D88: asleep or not, told
 {
     int32_t want = 1; const uint32_t b = rd32(o + 0xF4);
     for (;;) {
-        if (b && !c_still(c, b)) break;
+        if (b && !c_rests(c, o, b)) break;
         if (const uint32_t q = c_under(c, o)) if ((int32_t)rd32(q + 8) >= (rd32(o + 0x60) == ~0u ? 1 : 0)) break;
         const int32_t k = (int32_t)c_type(c, o); const uint32_t M = k > 4 && k <= 0x44 ? rd32(o + 0x160) : 0; want = M && !c_animates(M) ? 0 : -1; break;
     }
