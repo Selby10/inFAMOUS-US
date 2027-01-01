@@ -30,6 +30,7 @@ extern PPU_THREAD_LOCAL ppu_context* g_active_ctx;          /* ppu_loader.cpp */
 extern PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);     /* lifted code */
 }
 
+extern "C" volatile int g_freecam_on;   /* cellPad.c: the free camera has the controls */
 namespace {
 
 /* ---- addresses ------------------------------------------------------------------------------------------------ */
@@ -825,7 +826,7 @@ void trainer_tick(void)
 
     /* God mode / refill: top current health up to max.  Never "revives" (cur <= 0 means the game's death path ran). */
     const bool refill = g_req_refill.exchange(0, std::memory_order_relaxed) != 0;
-    if (obj && (refill || g_god.load(std::memory_order_relaxed))) {
+    if (obj && (refill || g_freecam_on || g_god.load(std::memory_order_relaxed))) {
         const float mx = rdf(obj + kOffHpMax), cur = rdf(obj + kOffHp);
         if (cur > 0.0f && cur != mx) wrf(obj + kOffHp, mx);   /* also pulls a value above max back down */
         if (refill) {
@@ -909,10 +910,14 @@ enum Row {
     R_H_MOVE, R_JUMP, R_SPEED, R_TELEPORT,
     R_H_PROGRESS, R_XP, R_KARMA_GOOD, R_KARMA_EVIL,
     R_H_LOOK, R_MODEL, R_HIDE_COLE,
+    R_H_CAMERA, R_FREECAM,
     R_H_WORLD, R_KILL_ENEMIES, R_KILL_CIVILIANS,
     R_N
 };
 
+} // namespace
+void free_camera_toggle(); int free_camera_hint(char* t, size_t cap);   /* below */
+namespace {
 const char* kLocked = "not mapped yet";
 
 void set(uiov_trainer_row* o, int kind, const char* label, const char* value = "", int on = 0)
@@ -967,6 +972,8 @@ int api_row(int i, uiov_trainer_row* o)
         else std::snprintf(v, sizeof v, "%s", nm);
         set(o, UIOV_TR_CHOICE, "Player Model", v, k != 0); return 1; }
     case R_HIDE_COLE:  { const int on = g_hide_cole.load(); set(o, UIOV_TR_CHOICE, "Hide Cole", on ? "On" : "Off", on); return 1; }
+    case R_H_CAMERA:   set(o, UIOV_TR_HEADER, "Camera"); return 1;
+    case R_FREECAM:    set(o, UIOV_TR_CHOICE, "Free Camera (F2)", g_freecam_on ? "On" : "Off", g_freecam_on); return 1;
     case R_H_WORLD:    set(o, UIOV_TR_HEADER, "World"); return 1;
     case R_KILL_ENEMIES:
         if (recent(g_res_enemies_ms)) { std::snprintf(v, sizeof v, "killed %d", g_res_enemies.load()); set(o, UIOV_TR_ACTION, "Kill Enemies", v); }
@@ -1009,6 +1016,7 @@ void api_change(int i, int dir)
         const int v = !g_hide_cole.load(); g_hide_cole.store(v);
         std::fprintf(stderr, "[TRAINER] hide Cole %s\n", v ? "ON" : "OFF");
         break; }
+    case R_FREECAM:        free_camera_toggle(); break;
     case R_REFILL:         if (dir == 0) g_req_refill.store(1); break;
     case R_XP:             if (dir == 0) g_req_xp.fetch_add(1); break;
     case R_KARMA_GOOD:     if (dir == 0) g_req_karma.fetch_add(1); break;
@@ -1032,6 +1040,8 @@ int api_hud(char* t, size_t cap)
 {
     const int god = g_god.load(), k = g_maxhp.load(), en = g_energy.load(), sp = g_speed.load(), hc = g_hide_cole.load();
     const int md = g_model_req.load() != 0 && g_model_status.load() == 2;
+    if (const int fh = free_camera_hint(t, cap)) return fh;
+    if (g_freecam_on) return 0;   /* a clean picture */
     if (!god && !k && !en && !sp && !hc && !md) return 0;
     char mdl[48] = "";
     if (md) { const int mk = g_model_req.load();
@@ -1168,10 +1178,113 @@ void fov_refresh(uint32_t cam)
     if (logs < 4 || pct != s_pct) { logs++; s_pct = pct;
         std::fprintf(stderr, "[fov] camera %08X: %.1f -> %.1f degrees high (%d%%, %s)\n", cam, a * 57.29578f, 2.0f * std::atan(ty) * 57.29578f, pct, s_fov_play ? "play" : "scripted"); }
 }
+} // namespace
+/* ---- Free Camera (F2, both sticks pressed in, or the trainer page) --------------------------------------------------
+ * func_00334D18(C, m) places the camera: it copies m to C+0x70 (three axes and the place, cm, z up) and C+0x980 and has the view and the
+ * frustum worked out (vtable +0x5C, func_00334AD8). The free camera gives its own m after everything the game does with C, and puts
+ * the game's back before the game goes on with it, so its camera carries on behind Cole as if nothing happened. Cole gets a pad
+ * with nothing pressed meanwhile (cellPad.c) and keeps his health. */
+struct ps3_freecam_in { float mx, my, mz, lx, ly, px, py, speed; int toggle; };   /* move right / ahead / up, look right / up (-1..1), mouse counts; the same in cellPad.c */
+extern "C" void ps3_pad_freecam(ps3_freecam_in* o);
+namespace {
+constexpr uint32_t kCamPose = 0x70u, kCamPose2 = 0x980u, kFnCamView = PGM(0x00334AD8u);
+struct FreeCam {
+    uint32_t cam = 0, ours[16], game[16], game2[16]; bool have = false, ready = false;
+    float p[3], yaw = 0, pitch = 0, w[4]; int row[3]; float sg[3]; long long t = 0;   /* which row of the matrix is ahead / right / up, and its sign */
+} s_fc;
+std::atomic<int> g_fc_req{0};
+std::atomic<long long> g_fc_since{0};
+
+inline uint32_t fbits(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
+bool fc_is_ours(uint32_t cam) { for (uint32_t i = 0; i < 16; ++i) if (vm_read32(cam + kCamPose + 4 * i) != s_fc.ours[i]) return false; return true; }
+void fc_axes(float a[3][3])
+{
+    const float cy = std::cos(s_fc.yaw), sy = std::sin(s_fc.yaw), cp = std::cos(s_fc.pitch), sp = std::sin(s_fc.pitch);
+    const float ax[3][3] = { { cp * cy, cp * sy, sp }, { sy, -cy, 0.0f }, { -sp * cy, -sp * sy, cp } };
+    std::memcpy(a, ax, sizeof ax);
+}
+void fc_matrix()
+{
+    float a[3][3]; fc_axes(a);
+    for (int k = 0; k < 3; ++k) { const int r = s_fc.row[k]; for (int i = 0; i < 3; ++i) s_fc.ours[4 * r + i] = fbits(s_fc.sg[k] * a[k][i]); s_fc.ours[4 * r + 3] = fbits(s_fc.w[r]); }
+    for (int i = 0; i < 3; ++i) s_fc.ours[12 + i] = fbits(s_fc.p[i]);
+    s_fc.ours[15] = fbits(s_fc.w[3]);
+}
+/* the game's pose is kept, ours takes its place */
+void fc_put(uint32_t cam)
+{
+    if (!fc_is_ours(cam)) { for (uint32_t i = 0; i < 16; ++i) { s_fc.game[i] = vm_read32(cam + kCamPose + 4 * i); s_fc.game2[i] = vm_read32(cam + kCamPose2 + 4 * i); } s_fc.have = true; }
+    for (uint32_t i = 0; i < 16; ++i) { vm_write32(cam + kCamPose + 4 * i, s_fc.ours[i]); vm_write32(cam + kCamPose2 + 4 * i, s_fc.ours[i]); }
+}
+void fc_take(uint32_t cam)   /* before the game works with its camera */
+{
+    if (!s_fc.cam || cam != s_fc.cam || !s_fc.have || !s_fc.ready) return;
+    if (fc_is_ours(cam)) for (uint32_t i = 0; i < 16; ++i) { vm_write32(cam + kCamPose + 4 * i, s_fc.game[i]); vm_write32(cam + kCamPose2 + 4 * i, s_fc.game2[i]); }
+    s_fc.have = false;
+}
+void fc_view(uint32_t cam)   /* view and frustum again, for the pose that is there now */
+{
+    const uint32_t vt = vm_read32(cam); if (!vtable_ok(vt) || !data_ptr(vm_read32(vt + 0x5C))) return;
+    const uint32_t code = vm_read32(vm_read32(vt + 0x5C)); guest_call(fov_call_virtual, code, cam, code);
+}
+bool fc_start(uint32_t cam)
+{
+    float m[16]; for (uint32_t i = 0; i < 16; ++i) { m[i] = rdf(cam + kCamPose + 4 * i); if (!std::isfinite(m[i])) return false; }
+    for (int r = 0; r < 3; ++r) { const float l = m[4 * r] * m[4 * r] + m[4 * r + 1] * m[4 * r + 1] + m[4 * r + 2] * m[4 * r + 2]; if (l < 0.9f || l > 1.1f) return false; }
+    /* ahead = the axis that points at Cole (the game's camera looks at him); up = the more upright one of the others */
+    int a = 0; float s = 1.0f;
+    if (const uint32_t cole = player_object()) {
+        float best = 0.0f; for (int r = 0; r < 3; ++r) { float d = 0; for (int i = 0; i < 3; ++i) d += m[4 * r + i] * (rdf(cole + kOffPos + 4 * i) + (i == 2 ? 100.0f : 0.0f) - m[12 + i]);
+            if (std::fabs(d) > std::fabs(best)) { best = d; a = r; } }
+        if (best < 0) s = -1.0f;
+    }
+    const int b = (a + 1) % 3, c = (a + 2) % 3, u = std::fabs(m[4 * b + 2]) > std::fabs(m[4 * c + 2]) ? b : c, r = 3 - a - u;
+    s_fc.row[0] = a; s_fc.row[1] = r; s_fc.row[2] = u; s_fc.sg[0] = s;
+    const float f[3] = { s * m[4 * a], s * m[4 * a + 1], s * m[4 * a + 2] };
+    s_fc.yaw = std::atan2(f[1], f[0]); s_fc.pitch = std::asin(std::fmax(-1.0f, std::fmin(1.0f, f[2])));
+    float ax[3][3]; fc_axes(ax);
+    for (int k = 1; k < 3; ++k) { const int q = s_fc.row[k]; s_fc.sg[k] = ax[k][0] * m[4 * q] + ax[k][1] * m[4 * q + 1] + ax[k][2] * m[4 * q + 2] < 0 ? -1.0f : 1.0f; }
+    for (int i = 0; i < 3; ++i) s_fc.p[i] = m[12 + i];
+    for (int i = 0; i < 4; ++i) s_fc.w[i] = m[4 * i + 3];
+    s_fc.cam = cam; s_fc.have = false; s_fc.ready = false; s_fc.t = now_ms();
+    g_fc_since.store(s_fc.t); g_freecam_on = 1;
+    std::fprintf(stderr, "[freecam] on at %.0f %.0f %.0f, heading %.0f, rows ahead %c%d right %c%d up %c%d, view function %08X\n", s_fc.p[0], s_fc.p[1], s_fc.p[2], s_fc.yaw * 57.29578f,
+                 s < 0 ? '-' : '+', a, s_fc.sg[1] < 0 ? '-' : '+', r, s_fc.sg[2] < 0 ? '-' : '+', u, vm_read32(vm_read32(vm_read32(cam) + 0x5C)));
+    return true;
+}
+void fc_stop(uint32_t cam)
+{
+    if (!s_fc.cam) return;
+    if (cam == s_fc.cam) { fc_take(cam); s_fc.ready = false; fc_view(cam); }
+    s_fc.cam = 0; g_freecam_on = 0; std::fprintf(stderr, "[freecam] off\n");
+}
+/* once a frame, after the game's camera update */
+void fc_frame(uint32_t cam)
+{
+    if (cam != s_fov_cam || !fov_obj(cam)) return;
+    ps3_freecam_in in; ps3_pad_freecam(&in);
+    if ((g_fc_req.exchange(0) + in.toggle) & 1) { if (s_fc.cam) { fc_stop(cam); return; } fc_start(cam); return; }
+    if (!s_fc.cam) return;
+    if (cam != s_fc.cam) { fc_stop(0); return; }   /* another camera: a new area or save was loaded */
+    const long long t = now_ms(); const float dt = std::fmin((float)(t - s_fc.t) * 0.001f, 0.1f); s_fc.t = t;
+    s_fc.yaw = std::remainder(s_fc.yaw - in.lx * 2.4f * dt - in.px * 0.0016f, 6.2831853f);
+    s_fc.pitch = std::fmax(-1.55f, std::fmin(1.55f, s_fc.pitch + in.ly * 1.8f * dt - in.py * 0.0016f));
+    float a[3][3]; fc_axes(a); const float v = 700.0f * in.speed * dt;
+    for (int i = 0; i < 3; ++i) s_fc.p[i] += v * (in.my * a[0][i] + in.mx * a[1][i] + (i == 2 ? in.mz : 0.0f));
+    fc_matrix(); s_fc.ready = true; fc_put(cam); fc_view(cam);
+}
+/* vtable +0x5C: whoever moves the camera comes through here */
+void fc_view_hook(ppu_context* ctx)
+{
+    const uint32_t cam = (uint32_t)ctx->gpr[3];
+    if (s_fc.cam && cam == s_fc.cam && s_fc.ready) fc_put(cam);
+    func_00334AD8(ctx); fov_drain(ctx);
+}
 template <int N> void fov_mode_hook(ppu_context* ctx)
 {
     const CamMode& m = kCamModes[N];
     const uint32_t mode = (uint32_t)ctx->gpr[3];
+    if (s_fc.cam) fc_take(s_fc.cam);
     m.fn(ctx); fov_drain(ctx);
     if (!fov_obj(mode)) return;
     const uint32_t cam = vm_read32(mode + m.cam);
@@ -1181,6 +1294,7 @@ template <int N> void fov_mode_hook(ppu_context* ctx)
     if (cam != s_fov_cam) { s_fov_cam = cam; s_fov_t = now_ms(); }
     s_fov_play = m.play; s_fov_scripted = m.play ? 0 : s_fov_scripted + 1;
     fov_refresh(cam);
+    if (cam == s_fc.cam && s_fc.ready) { fc_put(cam); fc_view(cam); }
 }
 template <int N> void fov_stub_hook(ppu_context* ctx)
 {
@@ -1190,8 +1304,10 @@ template <int N> void fov_stub_hook(ppu_context* ctx)
 void fov_update_hook(ppu_context* ctx)
 {
     const uint32_t cam = (uint32_t)ctx->gpr[3];
+    fc_take(cam);
     func_00334EF0(ctx); fov_drain(ctx);
     fov_refresh(cam);
+    fc_frame(cam);
 }
 void fov_update_thunk_hook(ppu_context* ctx)
 {
@@ -1209,12 +1325,20 @@ void fov_install()
                                                   fov_stub_hook<4>, fov_stub_hook<5>, fov_stub_hook<6> };
     static_assert(sizeof hook / sizeof hook[0] == sizeof kCamModes / sizeof kCamModes[0], "one hook per camera mode");
     for (size_t i = 0; i < sizeof hook / sizeof hook[0]; ++i) { ppu_register_function(kCamModes[i].addr, hook[i]); ppu_register_function(kCamModes[i].stub, stub[i]); }
+    if (vm_read32(kFnCamView) == 0x380000F0u) ppu_register_function(kFnCamView, fc_view_hook);
     ppu_register_function(kFnCamUpdate, fov_update_hook);
     ppu_register_function(kFnCamUpdateThunk, fov_update_thunk_hook);
     const float k = fov_scale();
     std::fprintf(stderr, "[fov] field of view %d%% (picture x%.3f)\n", g_fov_pct.load(), k);
 }
 } // namespace
+void free_camera_toggle() { g_fc_req.fetch_add(1); }
+int free_camera_hint(char* t, size_t cap)   /* for the first seconds */
+{
+    if (!g_freecam_on || now_ms() - g_fc_since.load() > 7000) return 0;
+    std::snprintf(t, cap, "FREE CAMERA   W A S D or left stick: move   E / Q or R1 / L1: up, down   Shift or R2: fast   Ctrl or L2: slow   F2: back");
+    return 1;
+}
 extern "C" void infamous_fov_set(int pct) { g_fov_pct.store(pct < 70 ? 70 : pct > 150 ? 150 : pct, std::memory_order_relaxed); }
 
 /* ---- freeze hook: the game's per-entity update.  func_00274630(entity) and its this-adjust thunk

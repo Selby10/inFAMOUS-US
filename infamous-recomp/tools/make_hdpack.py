@@ -2,8 +2,10 @@
 
   make_hdpack.py extract <folder or .xpp> <pictures folder>
       writes every different picture of the packs once, as PNG, upright:  <checksum>_<hash>_<w>x<h>_DXT<n>.png
-  make_hdpack.py pack <upscaled pictures folder> <mods folder>/<Mod>/textures.hdp [--max 4096]
+  make_hdpack.py pack <upscaled pictures folder> <mods folder>/<Mod>/textures.hdp [--max 4096] [--like <pictures folder>]
       reads PNGs of those names in any larger size (2x, 4x ...), adds the smaller levels, compresses, writes the pack.
+      --like (needs numpy): the folder "extract" wrote. Brightness and colour are taken from there, only the detail from the upscaled
+      picture (upscalers darken); what an upscaler spoiled altogether is replaced by the original, plainly enlarged.
 
 Between the two, any upscaler can work on the folder, as long as the file names stay (anything after DXT<n> is ignored).
 Keep the extracted pictures to yourself: they are the game's."""
@@ -75,10 +77,34 @@ def premul_half(im):   # half size; colours weighted by alpha, so hidden colours
     a = small.getchannel('A'); pm.putalpha(a); return Image.composite(pm, small, a.point(lambda v: 255 if v > 7 else 0))
 
 
+def blur(a, r):   # Gaussian; the edges wrap, like the game's tiles
+    import numpy as np
+    k = np.exp(-0.5 * (np.arange(-3 * r, 3 * r + 1) / r) ** 2); k /= k.sum()
+    for ax in (0, 1):
+        f = np.zeros(a.shape[ax])
+        for i, w in zip(range(-3 * r, 3 * r + 1), k): f[i % a.shape[ax]] += w
+        a = np.real(np.fft.ifft(np.fft.fft(a, axis=ax) * np.fft.fft(f).reshape((-1, 1, 1) if ax == 0 else (1, -1, 1)), axis=ax))
+    return a
+
+
+def match(im, orig):   # returns the picture with the original's brightness and colour, and whether it was spoiled
+    import numpy as np
+    big = orig.resize(im.size, Image.Resampling.LANCZOS)
+    u, o = np.asarray(im, float), np.asarray(big, float); r = max(2, min(im.size) // 128); off = blur(o[..., :3], r) - blur(u[..., :3], r)
+    seen = o[..., 3] > 8
+    if min(orig.size) < 64 or (seen.any() and np.sqrt((off[seen] ** 2).mean()) > 32): return big, True
+    return Image.fromarray(np.dstack([np.clip(u[..., :3] + off, 0, 255), u[..., 3]]).round().astype(np.uint8)), False
+
+
 def encode(job):
-    path, m, most = job; cs, fn, w, h, t = int(m[1], 16), int(m[2], 16), int(m[3]), int(m[4]), int(m[5]); f = {1: 0x86, 3: 0x87, 5: 0x88}[t]
+    path, m, most, like = job; cs, fn, w, h, t = int(m[1], 16), int(m[2], 16), int(m[3]), int(m[4]), int(m[5]); f = {1: 0x86, 3: 0x87, 5: 0x88}[t]
     im = Image.open(path).convert('RGBA')
     if im.width * h != im.height * w or im.width < w: return None, '%s: %dx%d is not a larger %dx%d' % (os.path.basename(path), *im.size, w, h)
+    if like:
+        o = os.path.join(like, m[0] + '.png')
+        if os.path.exists(o):
+            im, bad = match(im, Image.open(o).convert('RGBA'))
+            if bad and min(w, h) >= 64: print('spoiled by the upscaler, the original is used:', m[0])
     while max(im.size) > most and im.width >= 2 * w: im = premul_half(im)
     W, H = im.size
     if (W | H) & 3: return None, '%s: %dx%d is not a multiple of 4' % (os.path.basename(path), W, H)
@@ -93,10 +119,10 @@ def encode(job):
     return (cs, w, h, f, W, H, len(lev), fn, b''.join(lev)), None
 
 
-def pack(src, out, most):
+def pack(src, out, most, like=None):
     jobs = [(os.path.join(r, x), m, most) for r, _, fs in os.walk(src) for x in sorted(fs) if x.lower().endswith('.png') and (m := NAME.match(x))]
     if not jobs: sys.exit('No pictures with the names of "extract" in ' + src)
-    jobs = [(p, m.groups(), k) for p, m, k in jobs]; jobs = [(p, (None, *g), k) for p, g, k in jobs]; ents = []; at = (64 + 64 * len(jobs) + 4095) & ~4095
+    jobs = [(p, (m[0], *m.groups()), k, like) for p, m, k in jobs]; ents = []; at = (64 + 64 * len(jobs) + 4095) & ~4095
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True); tmp = out + '.part'
     with open(tmp, 'wb') as o, ProcessPoolExecutor() as ex:
         for i, (e, err) in enumerate(ex.map(encode, jobs, chunksize=4)):
@@ -108,7 +134,8 @@ def pack(src, out, most):
 
 
 if __name__ == '__main__':
-    a = sys.argv[1:]; most = 4096
+    a = sys.argv[1:]; most = 4096; like = None
+    if '--like' in a: i = a.index('--like'); like = a[i + 1]; del a[i:i + 2]
     if '--max' in a: i = a.index('--max'); most = int(a[i + 1]); del a[i:i + 2]
     if len(a) != 3 or a[0] not in ('extract', 'pack'): sys.exit(__doc__)
-    extract(a[1], a[2]) if a[0] == 'extract' else pack(a[1], a[2], most)
+    extract(a[1], a[2]) if a[0] == 'extract' else pack(a[1], a[2], most, like)

@@ -86,6 +86,7 @@ static int           s_pad_initialized = 0;
 static u32           s_max_connect = 0;
 static u32           s_port_setting[CELL_PAD_MAX_PORT_NUM];
 static PadHostState  s_host_state[PAD_MAX_HOST_PORTS];
+volatile int g_freecam_on;   /* ps3_pad_freecam */
 
 /* Optional title-owned filter.  The generic runtime only exposes the completed
  * host-endian pad packet; a port can install a filter without teaching the
@@ -326,6 +327,7 @@ static void pad_mouse_lstick(u32 ctrl, long dx, long dy, double dt, int captured
 }
 void ps3_pad_mouse_inject(u32 ctrl)
 {
+    if (g_freecam_on) return;               /* ps3_pad_freecam takes the mouse */
     if (!pad_kbm_on() || !pad_mouse_direct() || !ctrl) return;
     if (s_pad_kbm_map_active) {
         InterlockedExchange(&s_mdx, 0);
@@ -389,6 +391,35 @@ void ps3_pad_mouse_inject(u32 ctrl)
  * (velocity = target every frame) and the stick axis snap (pure horizontal / vertical within a few degrees of an
  * axis, loc_00075CB0 / loc_00075D18) is off, so the view turns exactly with the mouse and stops with it.
  * Controller stick unchanged. PAD_MOUSE_RAWTURN=0 = off. */
+/* FREE CAMERA (infamous-recomp/trainer.cpp): what the player's hands do, once a frame. While it is on the game gets a pad with nothing
+ * pressed but Start, and no mouse. Keyboard: keys; controller: the host pad. */
+typedef struct { float mx, my, mz, lx, ly, px, py, speed; int toggle; } ps3_freecam_in;
+static float fc_axis(u8 v) { const float x = ((float)v - 127.5f) / 127.5f, a = fabsf(x); return a < 0.15f ? 0.0f : (x < 0 ? -1.0f : 1.0f) * (a - 0.15f) / 0.85f; }
+void ps3_pad_freecam(ps3_freecam_in* o)
+{
+    static int was_key, was_pad; extern volatile int g_uiov_menu_open; const PadHostState h = s_host_state[0];
+    memset(o, 0, sizeof *o); o->speed = 1.0f;
+    const int focus = pad_host_window_focused(), key = focus && (GetAsyncKeyState(VK_F2) & 0x8000) != 0;
+    const int both = focus && !g_uiov_menu_open && (h.buttons & (CELL_PAD_CTRL_L3 | CELL_PAD_CTRL_R3)) == (CELL_PAD_CTRL_L3 | CELL_PAD_CTRL_R3);
+    o->toggle = (key && !was_key) || (both && !was_pad); was_key = key; was_pad = both;
+    if (!g_freecam_on) return;
+    const long dx = InterlockedExchange(&s_mdx, 0), dy = InterlockedExchange(&s_mdy, 0);
+    if (!focus || g_uiov_menu_open) return;
+    o->px = (float)dx; o->py = (float)dy;
+#define FK(vk) ((GetAsyncKeyState(vk) & 0x8000) != 0)
+    const int kx = FK('D') - FK('A'), ky = FK('W') - FK('S'), kz = FK('E') - FK('Q');
+    const int keys = kx || ky || kz || dx || dy || FK(VK_SHIFT) || FK(VK_CONTROL);
+    if (keys) {
+        const float n = kx && ky ? 0.70710678f : 1.0f; o->mx = kx * n; o->my = ky * n; o->mz = (float)kz;
+        o->speed = FK(VK_SHIFT) ? 5.0f : FK(VK_CONTROL) ? 0.2f : 1.0f;
+    } else if (!FK(VK_LBUTTON) && !FK(VK_RBUTTON)) {   /* the mouse buttons are R1 / L1 in the merged pad */
+        o->mx = fc_axis(h.analog_lx); o->my = -fc_axis(h.analog_ly);
+        o->lx = fc_axis(h.analog_rx); o->ly = -fc_axis(h.analog_ry); o->lx *= fabsf(o->lx); o->ly *= fabsf(o->ly);
+        o->mz = (float)(((h.buttons & CELL_PAD_CTRL_R1) != 0) - ((h.buttons & CELL_PAD_CTRL_L1) != 0));
+        o->speed = h.trigger_r2 > 30 || (h.buttons & CELL_PAD_CTRL_R2) ? 5.0f : h.trigger_l2 > 30 || (h.buttons & CELL_PAD_CTRL_L2) ? 0.2f : 1.0f;
+    }
+#undef FK
+}
 int ps3_pad_mouse_raw_turn(void)
 {
     static int on = -1;
@@ -1947,7 +1978,10 @@ skip_inject: ;
       static PadHostState s_neutral = { 1, 0, 128, 128, 128, 128 };
       int gate = uiov_pad_gate();
       if (gate) (void)PAD_LATCH_TAKE(port_no);
-      if (gate == 1) { s_neutral.connected = hs->connected; hs = &s_neutral; pad_gate_block = 1; } }
+      if (gate == 1) { s_neutral.connected = hs->connected; hs = &s_neutral; pad_gate_block = 1; }
+      else if (port_no == 0) { static int fc_was; static PadHostState fc;   /* free camera: only Start gets through, and nothing pressed meanwhile is left over */
+          if (g_freecam_on) { fc = s_neutral; fc.connected = hs->connected; fc.buttons = (u16)(hs->buttons & CELL_PAD_CTRL_START); (void)PAD_LATCH_TAKE(port_no); hs = &fc; pad_gate_block = 1; fc_was = 1; }
+          else if (fc_was) { fc_was = 0; (void)PAD_LATCH_TAKE(port_no); } } }
     u32 setting = s_port_setting[port_no];
 
     /* Determine data length based on port settings */
@@ -2588,6 +2622,7 @@ s32 cellPadClearBuf(u32 port_no)
 }
 
 #ifndef _WIN32
+void ps3_pad_freecam(void* o) { memset(o, 0, 9 * 4); }   /* keyboard, mouse and controller as the port reads them on Windows */
 void ps3_pad_mouse_inject(u32 ctrl) { (void)ctrl; }   /* v151: KBM is Windows-only */
 void ps3_pad_rstick_read(u32 site, u32 which, u32 kind) { (void)site; (void)which; (void)kind; }   /* v236 */
 void ps3_pad_mouse_cam_spring(u32 cam) { (void)cam; }
