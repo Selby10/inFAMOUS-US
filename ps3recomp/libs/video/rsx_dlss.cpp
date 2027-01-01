@@ -461,6 +461,7 @@ ID3D12Resource* s_mid = nullptr;           /* FSR 1.0: EASU's result, RCAS's inp
 D3D12_RESOURCE_STATES s_mid_st;
 
 extern "C" void rsx_gq_step(int n);   /* rsx_d3d12_backend.c, GPUPROF: 16.. = GS_ZCOPY.. */
+extern "C" int rsx_photo_styled(void);   /* rsx_photo.h: a look lies over the picture, which the HUD-less image does not have */
 extern "C" void rsx_late_wait(void);   /* rsx_d3d12_backend.c: until the GPU has finished the previous frame (RF_LATEWAIT) */
 void release(ID3D12Resource*& r) { if (r) { r->Release(); r = nullptr; } }
 
@@ -1239,6 +1240,13 @@ uint32_t rsx_dlss_exec_zeta(void) { return s_exec.zeta; }
 int rsx_dlss_exec_cam(float* m16) { memcpy(m16, s_exec.cam, 64); return s_exec.cam_valid; }
 uint32_t rsx_dlss_exec_last_scene_draw(void) { return (rsx_dlss_active() && g.backend != 2) || s_watch ? s_exec.last_q : 0xFFFFFFFFu; }
 uint32_t rsx_dlss_exec_composite_draw(void) { return rsx_dlss_active() && (g.backend == 2 ? rsx_dlss_hud_native() : !s_watch) ? s_exec.composite : 0xFFFFFFFFu; }
+/* photo mode, also without an upscaler: the composite of this batch; after = it was in an earlier batch of the same frame */
+uint32_t rsx_dlss_photo_composite(int* after)
+{
+    if (!rsx_dlss_hooks_on()) { *after = 0; return 0xFFFFFFFFu; }
+    *after = s_exec.comp_done && s_exec.composite == 0xFFFFFFFFu;
+    return s_exec.composite;
+}
 int rsx_dlss_exec_overlays(const uint32_t** idx)
 {
     /* DLSS_OVERLAY=0: off (full-screen overlays count as HUD, as before); =<file>: its first character, read twice a second (test) */
@@ -1707,7 +1715,7 @@ void fg_frame(ID3D12GraphicsCommandList* cl, int ran)
     c.frameGenerationCallback = fg_dispatch; c.frameGenerationCallbackUserContext = &s_fg;
     c.frameGenerationEnabled = on != 0;
     c.allowAsyncWorkloads = false;
-    if (on && s_hudless_ok) c.HUDLessColor = ffxApiGetResourceDX12(s_hudless, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+    if (on && s_hudless_ok && !rsx_photo_styled()) c.HUDLessColor = ffxApiGetResourceDX12(s_hudless, FFX_API_RESOURCE_STATE_COMPUTE_READ);
     c.generationRect.left = 0; c.generationRect.top = 0; c.generationRect.width = (int32_t)s_out_w; c.generationRect.height = (int32_t)s_out_h;
     c.frameID = s_fg_frame;
     ffxReturnCode_t r = p_ffxConfigure(&s_fg, &c.header);

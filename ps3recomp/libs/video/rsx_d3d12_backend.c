@@ -1982,24 +1982,15 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_SETCURSOR: {   /* v150: hide the pointer while cellPad's mouse-look owns it */
-        extern volatile int g_pad_mouse_captured;
+        extern volatile int g_pad_mouse_captured, g_pad_pointer_hidden;
         extern volatile int g_uiov_menu_open;   /* the settings menu draws its own (build_pointer) */
-        if ((g_pad_mouse_captured || g_uiov_menu_open) && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }
+        if ((g_pad_mouse_captured || g_pad_pointer_hidden || g_uiov_menu_open) && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }
         break;
     }
-    case WM_INPUT: {       /* v153: raw mouse counts for cellPad's mouse-look (no pointer acceleration) */
-        extern volatile long g_pad_raw_mdx, g_pad_raw_mdy, g_pad_raw_wheel;
-        extern volatile int  g_pad_raw_ok;
-        RAWINPUT ri; UINT sz = sizeof(ri);
-        if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
-            ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
-            InterlockedExchangeAdd(&g_pad_raw_mdx, (LONG)ri.data.mouse.lLastX);
-            InterlockedExchangeAdd(&g_pad_raw_mdy, (LONG)ri.data.mouse.lLastY);
-            if (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL)
-                InterlockedExchangeAdd(&g_pad_raw_wheel, (LONG)(SHORT)ri.data.mouse.usButtonData);
-            g_pad_raw_ok = 1;
-        }
-        break;             /* DefWindowProc does the raw-input cleanup */
+    case WM_KILLFOCUS: {
+        extern void ps3_pad_release_mouse(void);
+        ps3_pad_release_mouse();
+        break;
     }
     case WM_CLOSE:
         s_d3d.window_closed = 1;
@@ -11672,6 +11663,7 @@ static void gq_label_str(u64 lab, char* o, size_t on)
 }
 #ifdef PS3RECOMP_DLSS
 #include "rsx_hudnative.h"   /* the HUD at the output size */
+#include "rsx_photo.h"       /* photo mode */
 #endif
 /* frame start (cmd list just reset, previous frame finished on the GPU): fold the previous frame in */
 #include "rsx_perfhud.h"   /* GPU side of the detailed F1 counter */
@@ -13456,11 +13448,17 @@ static void render_frame_exec(void)
                 { const double t = hn_t(); hn_plan(dlss_composite); if (s_hn_log > 0) s_hn_ms[s_hn == 1][0] += hn_t() - t; }
                 if (s_hn) s_dlss_nov = s_dlss_ov2 = 0; else dlss_ov_begin();
             }
+            /* photo_hud: with the free camera on, nothing that comes onto the display after the scene (a frame can come in two parts) */
+            int ph_after = 0; u32 ph_comp = 0xFFFFFFFFu;
+            if (g_freecam_on) { const u32 pc = rsx_dlss_photo_composite(&ph_after); if (pc != 0xFFFFFFFFu) for (u32 d = 0; d < s_rf_count && d < MAX_DRAWS; d++) if (s_rf_map[d] == pc) { ph_comp = d; break; } }
 #endif
             for (u32 d = 0; d < s_rf_count && d < MAX_DRAWS; d++) {
                 rf_pf(d);
                 const D3D12DrawRecord* dr = &RFD(d);
                 if (!dr->is_vp) continue;
+#ifdef PS3RECOMP_DLSS
+                if (g_freecam_on && !dr->rt_off && !dr->is_clear && (ph_after || (ph_comp != 0xFFFFFFFFu && d > ph_comp))) continue;
+#endif
                 if (!(d & 127u)) { const int gsl = dr->sd_stamp == s_rf_frame_no, gpl = dr->pd_stamp == s_rf_frame_no;   /* rsx_gpumark.h */
                     gm_mark(GM_DRAW, d, dr->fp_addr, dr->is_clear ? 4u : gsl ? 1u : gpl ? 2u : dr->vb_chunk == VC_CHUNK_ID ? 3u : 0u, gsl ? dr->sd_n : gpl ? dr->pd_n : dr->vertex_count); }
                 if (s_turn_a != ~0u && (d == s_turn_a || d == s_turn_a + 1u || d == s_turn_b)) {   /* turn_plan: bind the targets anew here */
@@ -14322,6 +14320,7 @@ skip_dump_consider: ;
 #endif
     rsx_gq_step(GS_UI);
     /* In-game system dialogs (cellMsgDialog) drawn over the finished frame -- rsx_ui_overlay.c. */
+    if (s_rf_present) photo_pass(fi);   /* rsx_photo.h */
     if (s_rf_present)   /* the last part of a split frame only: the overlay counts the frames (FPS) and would be drawn twice */
     { extern void uiov_render(ID3D12Device*, ID3D12GraphicsCommandList*, D3D12_CPU_DESCRIPTOR_HANDLE,
                               unsigned, unsigned, DXGI_FORMAT, HWND);
@@ -19966,15 +19965,6 @@ int rsx_d3d12_backend_init(u32 width, u32 height, const char* title)
                  title ? title : "ps3recomp");
     }
     s_d3d.hwnd = create_window(BBW, BBH, title);   /* v154: window at the internal resolution (clamped to the screen) */
-    {   /* v153: raw mouse input for mouse-look (PAD_RAWINPUT=0 = cursor deltas as before) */
-        const char* e = getenv("PAD_RAWINPUT");
-        if (s_d3d.hwnd && !(e && e[0] == '0')) {
-            RAWINPUTDEVICE rid;
-            rid.usUsagePage = 0x01; rid.usUsage = 0x02; rid.dwFlags = 0; rid.hwndTarget = s_d3d.hwnd;
-            BOOL ok = RegisterRawInputDevices(&rid, 1, sizeof(rid));
-            fprintf(stderr, "[d3d12] v153 raw mouse input %s\n", ok ? "registered" : "FAILED (cursor deltas)");
-        }
-    }
     if (!s_d3d.hwnd) {
         printf("[D3D12] ERROR: Window creation failed\n");
         return -1;

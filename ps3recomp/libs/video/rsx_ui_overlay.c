@@ -207,6 +207,7 @@ volatile int g_uiov_menu_open = 0;              /* read by cellPad.c (free the m
 static volatile int s_tr_open = 0;              /* F10 trainer page (render thread owns it) */
 static volatile ULONGLONG s_tr_close_ms = 0;
 static volatile int s_tr_need_clear = 0;
+int uiov_pad_owned(void) { return s_menu_open || s_tr_open || D.active; }   /* a page of the port is open (cellPad.c: its own mouse) */
 int uiov_pad_gate(void)
 {
     if (s_menu_open) return 1;                   /* v194: the settings menu owns the pad */
@@ -619,6 +620,9 @@ volatile int g_ui_pad_icons = -1;    /* local: -1 env, 0 automatic, 1 the game's
 volatile int g_ui_map_icons = -1;    /* local: -1 env, 0 the game's small map symbols, 1 ours (above 720p) -- rsx_padicons.h */
 volatile int g_ui_pad_cross = -1;    /* local: -1 env, 0 hide the black cross behind the HUD's four buttons, 1 keep it */
 const char* rsx_pi_auto(void); const char* rsx_pi_mod(void);
+extern volatile int g_ui_mouse_native, g_ui_mouse_invert_y, g_ui_mouse_follow;   /* cellPad.c */
+volatile int g_ui_mouse_look = 0, g_ui_mouse_aim = 0;   /* mouse speed in per cent, 0 = the environment's -- cellPad.c, mouse_look.h */
+volatile int g_ui_run_default = -1;  /* -1 env, 0 walk, 1 run without Shift -- cellPad.c */
 volatile int g_ui_mouse_speed = 0;   /* 0 env, else px/s for a full stick -- cellPad.c */
 volatile int g_set_vsync = -1;       /* -1 env, 0/1 -- rsx_d3d12_backend.c present_sync_interval */
 int rsx_back_buffers(void);            /* rsx_d3d12_backend.c: picture buffers in use */
@@ -646,6 +650,8 @@ void cellPad_set_rumble_enabled(int enabled);   /* cellPad.c */
 static float s_hud_k = 1.0f;                    /* PERF_OVERLAY_SCALE: size of the F1 counter, 0.5 .. 1 */
 #define PCT21(a, b) { "0", "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100" }, \
     { a, "5%", "10%", "15%", "20%", "25%", "30%", "35%" b, "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%" }
+#define MOUSE24 { "10", "15", "20", "25", "30", "40", "50", "60", "70", "80", "90", "100", "110", "125", "150", "175", "200", "250", "300", "400", "500", "600", "800", "1000" }, \
+                { "10%", "15%", "20%", "25%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%", "110%", "125%", "150%", "175%", "200%", "250%", "300%", "400%", "500%", "600%", "800%", "1000%" }
 static MItem s_mi[] = {
     { "FULLSCREEN",      "Display Mode",       0, 2, { "0", "1" }, { "Windowed", "Fullscreen" } },
     { "RES_SCALE",       "Resolution",         0, 5, { "1", "1.5", "2", "2.5", "3" }, { "720p", "1080p", "1440p", "1800p", "2160p (4K)" } },
@@ -683,7 +689,13 @@ static MItem s_mi[] = {
                                                      { "Automatic", "Original (PS3)", "DualShock 3", "DualShock 4", "DualSense", "Xbox 360", "Xbox One", "Xbox Series", "Switch Pro" } },
     { "PAD_CROSS",       "Black Cross Behind Buttons", 0, 2, { "0", "1" }, { "Hidden", "Shown (original)" } },
     { "PAD_RUMBLE",      "Controller Vibration", 0, 2, { "1", "0" }, { "On", "Off" } },
-    { "PAD_MOUSE_SPEED", "Mouse Speed",        0, 5, { "900", "650", "450", "325", "225" }, { "1 (Slow)", "2", "3", "4", "5 (Fast)" } },
+    /* from Restrike by Drakfix: the mouse turns the camera itself (cellPad.c, mouse_look.h) */
+    { "PAD_MOUSE_NATIVE", "Mouse Look",        0, 2, { "1", "0" }, { "Native", "Stick" } },
+    { "PAD_MOUSE_LOOK",  "Mouse Speed",        0, 24, MOUSE24 },
+    { "PAD_MOUSE_AIM",   "Aim Mouse Speed",    0, 24, MOUSE24 },
+    { "PAD_MOUSE_INVERT_Y", "Invert Mouse Y",  0, 2, { "0", "1" }, { "Off", "On" } },
+    { "PAD_MOUSE_FOLLOW", "Camera Follows Cole", 0, 2, { "1", "0" }, { "On (original)", "Off" } },
+    { "PAD_RUN_DEFAULT", "Default Movement (Keyboard)", 0, 2, { "0", "1" }, { "Walk (Shift: Run)", "Run (Shift: Walk)" } },
     /* local: controller sticks (cellPad.c): the port's extra dead zone, the game's own dead zone per stick, camera turn acceleration */
     { "PAD_PORT_DZ",     "Extra Stick Dead Zone (port)", 0, 2, { "0", "1" }, { "Off", "On (24%)" } },
     { "PAD_DZ_RIGHT",    "Camera Stick Dead Zone", 0, 21, PCT21("0% (none)", " (original)") },
@@ -880,7 +892,12 @@ static void menu_apply(int i, HWND hwnd)
     else if (!strcmp(m->key, "PAD_CROSS")) g_ui_pad_cross = atoi(v);
     else if (!strcmp(m->key, "MAP_ICONS")) g_ui_map_icons = atoi(v);
     else if (!strcmp(m->key, "TV_PIP")) g_ui_tv_pip = atoi(v);
-    else if (!strcmp(m->key, "PAD_MOUSE_SPEED")) g_ui_mouse_speed = atoi(v);
+    else if (!strcmp(m->key, "PAD_MOUSE_NATIVE")) g_ui_mouse_native = atoi(v);
+    else if (!strcmp(m->key, "PAD_MOUSE_LOOK")) g_ui_mouse_look = atoi(v);
+    else if (!strcmp(m->key, "PAD_MOUSE_AIM")) g_ui_mouse_aim = atoi(v);
+    else if (!strcmp(m->key, "PAD_MOUSE_INVERT_Y")) g_ui_mouse_invert_y = atoi(v);
+    else if (!strcmp(m->key, "PAD_MOUSE_FOLLOW")) g_ui_mouse_follow = atoi(v);
+    else if (!strcmp(m->key, "PAD_RUN_DEFAULT")) g_ui_run_default = atoi(v);
     else if (!strcmp(m->key, "PAD_PORT_DZ")) g_ui_pad_port_dz = atoi(v);
     else if (!strcmp(m->key, "PAD_DZ_RIGHT")) g_ui_pad_dz_r = atoi(v);
     else if (!strcmp(m->key, "PAD_DZ_LEFT")) g_ui_pad_dz_l = atoi(v);
@@ -914,7 +931,7 @@ static void menu_save(void)
 static int mi_default(int i)   /* the built-in default's index */
 {
     const char* k = s_mi[i].key;
-    if (!strcmp(k, "PAD_MOUSE_SPEED")) return 2;
+    if (!strcmp(k, "PAD_MOUSE_LOOK") || !strcmp(k, "PAD_MOUSE_AIM")) return 11;   /* 100 % */
     if (!strcmp(k, "PERF_OVERLAY_SCALE")) return s_mi[i].n - 1;   /* 100 % */
     if (!strcmp(k, "FIELD_OF_VIEW")) return 4;   /* 100 % */
     if (!strcmp(k, "FULLSCREEN")) return 1;   /* local: fullscreen by default */
@@ -1159,6 +1176,36 @@ static int menu_tick(HWND hwnd, unsigned bbw, unsigned bbh)
       } else if (s_menu_confirm && lb && !lb_was) { s_menu_csel ^= 0; }
       lb_was = lb; rb_was = rb; }
     return 1;
+}
+/* PHOTO MODE panel (infamous-recomp/trainer.cpp moves the camera, rsx_photo.h makes the looks). It is drawn after a picture is taken. */
+extern volatile int g_freecam_on, g_photo_look, g_photo_amount, g_photo_frame, g_photo_vignette; extern const char* const k_photo_looks[]; extern const char* const k_photo_frames[];
+extern volatile unsigned long long g_photo_said_ms; extern char g_photo_said[128];
+volatile int g_photo_panel = 1, g_photo_frozen = 0, g_photo_zoom = 100, g_photo_cole = 0;
+extern volatile int g_input_kbm;   /* cellPad.c: 0 = a controller was used last */
+static int ui_pad_in_use(void) { return g_input_kbm == 0; }
+static int photo_shown(void) { return g_freecam_on && (g_photo_panel || GetTickCount64() - g_photo_said_ms < 4000); }
+static void build_photo(void)
+{
+    static const float BLUE[3] = { 0.36f, 0.72f, 1.0f };
+    float wt[4], gr[4], bl[4], bg[4], c0[4]; rgba(wt, 1, 1, 1, 1); rgba(gr, 0.68f, 0.72f, 0.77f, 1); rgba(bl, BLUE[0], BLUE[1], BLUE[2], 1); rgba(bg, 0, 0, 0, 0.72f); rgba(c0, 0, 0, 0, 0);
+    if (GetTickCount64() - g_photo_said_ms < 4000) { const int n = (int)strlen(g_photo_said); const float w = text_width(g_photo_said, n, 17.0f), x = (s_vw - w) * 0.5f;
+        rect(x - 16.0f, 26.0f, x + w + 16.0f, 56.0f, bg, bg, 0); text_draw(g_photo_said, n, x, 31.0f, 17.0f, wt); }
+    if (!g_photo_panel) return;
+    const int pad = ui_pad_in_use(); const float y = UIOV_VW_H - 92.0f;
+    rect(0, y - 26.0f, s_vw, y, c0, bg, 0); rect(0, y, s_vw, UIOV_VW_H, bg, bg, 0); rect(0, y, s_vw, y + 1.5f, bl, bl, 0);
+    char v[6][40]; static const char* const vg[] = { "Off", "Soft", "Strong" };
+    snprintf(v[0], 40, g_photo_look ? "%s  %d%%" : "%s", k_photo_looks[g_photo_look], g_photo_amount); snprintf(v[1], 40, "%s", k_photo_frames[g_photo_frame]); snprintf(v[2], 40, "%s", vg[g_photo_vignette]);
+    snprintf(v[3], 40, "%.1fx", g_photo_zoom * 0.01); snprintf(v[4], 40, "%s", g_photo_frozen ? "Stopped" : "Running"); snprintf(v[5], 40, "%s", g_photo_cole ? "Hidden" : "Shown");
+    static const char* const nm[6] = { "Filter", "Frame", "Vignette", "Zoom", "Time", "Cole" };
+    static const char* const kk[6] = { "Left / Right, Up / Down", "B", "V", "Wheel", "P", "H" };
+    static const char* const kp[6] = { "D-pad Left / Right", "Select", "", "D-pad Up / Down", "Square", "" };
+    const float m = s_vw * 0.04f, cw = (s_vw - 2.0f * m) / 6.6f; float x = m;
+    for (int i = 0; i < 6; i++) { const char* const k = pad ? kp[i] : kk[i];
+        text_draw(nm[i], (int)strlen(nm[i]), x, y + 9.0f, 13.0f, gr); text_draw(k, (int)strlen(k), x + text_width(nm[i], (int)strlen(nm[i]), 13.0f) + 8.0f, y + 9.0f, 13.0f, bl);
+        text_draw(v[i], (int)strlen(v[i]), x, y + 25.0f, 19.0f, wt); x += i ? cw : cw * 1.6f; }
+    const char* const h = pad ? "Cross take picture    Sticks move and look    L1 / R1 down, up    L2 / R2 slow, fast    Triangle hide this    Circle leave"
+                              : "Enter take picture    W A S D move    Q / E down, up    Shift / Ctrl fast, slow    Z / X tilt    R reset    Tab hide this    F2 or Esc leave";
+    text_draw(h, (int)strlen(h), (s_vw - text_width(h, (int)strlen(h), 14.0f)) * 0.5f, y + 60.0f, 14.0f, gr);
 }
 /* v238 PAUSE WATERMARK: faint centred title in the pause screen's empty top black bar (the game draws nothing there).
  * UI_WATERMARK=<text> overrides it, UI_WATERMARK=0 turns it off; UI_WATERMARK_ALPHA (default 0.22). Fades in 0.3 s. */
@@ -1793,6 +1840,7 @@ void uiov_render(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DES
         int want = s_menu_open ? 0 : tr_tick(hwnd, bbw, bbh);   /* F10 trainer page / active-cheat line */
         if (!s_tr_open) want |= menu_tick(hwnd, bbw, bbh);
         want |= skip_tick();
+        want |= photo_shown();
         want |= tv_tick();
         if (want && gfx_init(dev, rtfmt)) {
             s_last_draw_ms = GetTickCount64();
@@ -1800,6 +1848,7 @@ void uiov_render(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DES
             s_v = s_vbmap[s_vbi]; s_nv = 0;
             tv_build();
             skip_build();
+            if (!s_tr_open && !s_menu_open && photo_shown()) build_photo();
             if (s_tr_open) build_trainer();
             else if (s_menu_open) build_menu();
             else { if (s_hint_on) build_hint(); if (s_wm_on) build_watermark(); else tr_hud_build(); }   /* v238 */

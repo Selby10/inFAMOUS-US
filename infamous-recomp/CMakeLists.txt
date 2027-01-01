@@ -371,6 +371,26 @@ else()
     message(STATUS "Lifted PPU:      original TUs (PORT_PPU_REGCACHE=OFF)")
 endif()
 
+# Hook camera input after register caching. The installer verifies recompiled/
+# byte for byte, so only instrument a private build copy of the camera TU.
+if(WIN32)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    if(PORT_PPU_REGCACHE)
+        set(_camera_src "${_rc_dir}/ppu_recomp_000.cpp")
+    else()
+        set(_camera_src "${RECOMP_DIR}/ppu_recomp_000.cpp")
+    endif()
+    set(_camera_copy "${CMAKE_CURRENT_BINARY_DIR}/mouse/ppu_recomp_000.cpp")
+    set(_camera_tool "${CMAKE_CURRENT_SOURCE_DIR}/tools/mouse_camera.py")
+    add_custom_command(OUTPUT "${_camera_copy}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/mouse"
+        COMMAND "${Python3_EXECUTABLE}" "${_camera_tool}" "${_camera_src}" "${_camera_copy}"
+        DEPENDS "${_camera_src}" "${_camera_tool}"
+        COMMENT "Adding native mouse input to the camera" VERBATIM)
+    list(REMOVE_ITEM RECOMP_SOURCES "${_camera_src}")
+    list(APPEND RECOMP_SOURCES "${_camera_copy}")
+endif()
+
 # ---------------------------------------------------------------------------
 # The game executable
 # ---------------------------------------------------------------------------

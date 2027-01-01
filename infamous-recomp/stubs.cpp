@@ -123,11 +123,13 @@ static void infamous_hangdump_start(void)
 // while the real clock (base+0x24) keeps running -- that is the pause menu (SIM-FROZEN in infamous_clock_probe.h).
 extern "C" int (*volatile g_uiov_paused_fn)(void);
 extern "C" __declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
+extern "C" volatile int g_freecam_on;   /* cellPad.c */
 static int infamous_paused_probe(void)
 {
     using infamous_clock_probe::word; using infamous_clock_probe::base;
     static uint32_t lw = 0, lr = 0; static unsigned long long tw = 0, tr = 0;
     if (!vm_base) return 0;
+    if (g_freecam_on) { tw = tr = 0; return 0; }   /* photo mode can stop the same clock (trainer.cpp) */
     const unsigned long long now = GetTickCount64();
     const uint32_t w = word(base + 4), r = word(base + 0x24);
     if (w != lw) { lw = w; tw = now; }

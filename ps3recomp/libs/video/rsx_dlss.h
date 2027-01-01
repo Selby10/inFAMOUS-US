@@ -123,6 +123,7 @@ void  rsx_dlss_capture_depth(struct ID3D12GraphicsCommandList* cl, struct ID3D12
 /* Replay: index of the full-screen draw that composites the finished scene onto the display buffer (0xFFFFFFFF =
  * none). Right after it the backend hands over the display buffer: DLSS works on that HUD-less image and the HUD
  * is laid back over the result unchanged. */
+uint32_t rsx_dlss_photo_composite(int* after);
 uint32_t rsx_dlss_exec_composite_draw(void);
 /* Replay: full-screen draws laid over the scene AFTER the composite, together with the HUD (inFamous: the dark screen
  * corners of areas without power; full-screen dimming). They change nearly every pixel, so the HUD merge would take the

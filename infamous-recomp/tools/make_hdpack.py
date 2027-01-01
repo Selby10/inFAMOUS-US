@@ -2,8 +2,9 @@
 
   make_hdpack.py extract <folder or .xpp> <pictures folder>
       writes every different picture of the packs once, as PNG, upright:  <checksum>_<hash>_<w>x<h>_DXT<n>.png
-  make_hdpack.py pack <upscaled pictures folder> <mods folder>/<Mod>/textures.hdp [--max 4096] [--like <pictures folder>]
+  make_hdpack.py pack <upscaled pictures folder> <mods folder>/<Mod>/textures.hdp [--max 4096] [--times 4] [--like <pictures folder>]
       reads PNGs of those names in any larger size (2x, 4x ...), adds the smaller levels, compresses, writes the pack.
+      --times: at most so many times the original's size.
       --like (needs numpy): the folder "extract" wrote. Brightness and colour are taken from there, only the detail from the upscaled
       picture (upscalers darken); what an upscaler spoiled altogether is replaced by the original, plainly enlarged.
 
@@ -79,10 +80,10 @@ def premul_half(im):   # half size; colours weighted by alpha, so hidden colours
 
 def blur(a, r):   # Gaussian; the edges wrap, like the game's tiles
     import numpy as np
-    k = np.exp(-0.5 * (np.arange(-3 * r, 3 * r + 1) / r) ** 2); k /= k.sum()
+    n = int(3 * r + 0.5); k = np.exp(-0.5 * (np.arange(-n, n + 1) / r) ** 2); k /= k.sum()
     for ax in (0, 1):
         f = np.zeros(a.shape[ax])
-        for i, w in zip(range(-3 * r, 3 * r + 1), k): f[i % a.shape[ax]] += w
+        for i, w in zip(range(-n, n + 1), k): f[i % a.shape[ax]] += w
         a = np.real(np.fft.ifft(np.fft.fft(a, axis=ax) * np.fft.fft(f).reshape((-1, 1, 1) if ax == 0 else (1, -1, 1)), axis=ax))
     return a
 
@@ -90,14 +91,18 @@ def blur(a, r):   # Gaussian; the edges wrap, like the game's tiles
 def match(im, orig):   # returns the picture with the original's brightness and colour, and whether it was spoiled
     import numpy as np
     big = orig.resize(im.size, Image.Resampling.LANCZOS)
-    u, o = np.asarray(im, float), np.asarray(big, float); r = max(2, min(im.size) // 128); off = blur(o[..., :3], r) - blur(u[..., :3], r)
-    seen = o[..., 3] > 8
+    u, o = np.asarray(im, np.float32), np.asarray(big, np.float32); r = max(2, min(im.size) // 128); k = max(1, r // 2)   # what is left after that blur is the same at a k-th of the size
+    small = lambda a: a[..., :3].reshape(a.shape[0] // k, k, a.shape[1] // k, k, 3).mean((1, 3))
+    off = blur(small(o) - small(u), r / k); seen = o[..., 3] > 8
+    if k > 1:   # back to size, one pixel of the other side around it so that the edges still meet
+        q = np.pad(off, ((2, 2), (2, 2), (0, 0)), 'wrap').astype(np.float32)
+        off = np.dstack([np.asarray(Image.fromarray(q[..., c]).resize((q.shape[1] * k, q.shape[0] * k), Image.Resampling.BICUBIC)) for c in range(3)])[2 * k:-2 * k, 2 * k:-2 * k]
     if min(orig.size) < 64 or (seen.any() and np.sqrt((off[seen] ** 2).mean()) > 32): return big, True
     return Image.fromarray(np.dstack([np.clip(u[..., :3] + off, 0, 255), u[..., 3]]).round().astype(np.uint8)), False
 
 
 def encode(job):
-    path, m, most, like = job; cs, fn, w, h, t = int(m[1], 16), int(m[2], 16), int(m[3]), int(m[4]), int(m[5]); f = {1: 0x86, 3: 0x87, 5: 0x88}[t]
+    path, m, most, like, times = job; cs, fn, w, h, t = int(m[1], 16), int(m[2], 16), int(m[3]), int(m[4]), int(m[5]); f = {1: 0x86, 3: 0x87, 5: 0x88}[t]
     im = Image.open(path).convert('RGBA')
     if im.width * h != im.height * w or im.width < w: return None, '%s: %dx%d is not a larger %dx%d' % (os.path.basename(path), *im.size, w, h)
     if like:
@@ -105,7 +110,7 @@ def encode(job):
         if os.path.exists(o):
             im, bad = match(im, Image.open(o).convert('RGBA'))
             if bad and min(w, h) >= 64: print('spoiled by the upscaler, the original is used:', m[0])
-    while max(im.size) > most and im.width >= 2 * w: im = premul_half(im)
+    while (max(im.size) > most or im.width > times * w) and im.width >= 2 * w: im = premul_half(im)
     W, H = im.size
     if (W | H) & 3: return None, '%s: %dx%d is not a multiple of 4' % (os.path.basename(path), W, H)
     im = im.transpose(Image.Transpose.FLIP_TOP_BOTTOM); lev = []
@@ -119,12 +124,12 @@ def encode(job):
     return (cs, w, h, f, W, H, len(lev), fn, b''.join(lev)), None
 
 
-def pack(src, out, most, like=None):
-    jobs = [(os.path.join(r, x), m, most) for r, _, fs in os.walk(src) for x in sorted(fs) if x.lower().endswith('.png') and (m := NAME.match(x))]
+def pack(src, out, most, like=None, times=64, only=None):   # only: these names
+    jobs = [(os.path.join(r, x), m, most) for r, _, fs in os.walk(src) for x in sorted(fs) if x.lower().endswith('.png') and (only is None or x in only) and (m := NAME.match(x))]
     if not jobs: sys.exit('No pictures with the names of "extract" in ' + src)
-    jobs = [(p, (m[0], *m.groups()), k, like) for p, m, k in jobs]; ents = []; at = (64 + 64 * len(jobs) + 4095) & ~4095
+    jobs = [(p, (m[0], *m.groups()), k, like, times) for p, m, k in jobs]; ents = []; at = (64 + 64 * len(jobs) + 4095) & ~4095
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True); tmp = out + '.part'
-    with open(tmp, 'wb') as o, ProcessPoolExecutor() as ex:
+    with open(tmp, 'wb') as o, ProcessPoolExecutor(min(os.cpu_count() or 4, 10)) as ex:
         for i, (e, err) in enumerate(ex.map(encode, jobs, chunksize=4)):
             if err: print('left out:', err); continue
             o.seek(at); o.write(e[8]); ents.append(struct.pack('<8I4Q', *e[:7], 0, e[7], at, len(e[8]), 0)); at = (at + len(e[8]) + 4095) & ~4095
@@ -134,8 +139,9 @@ def pack(src, out, most, like=None):
 
 
 if __name__ == '__main__':
-    a = sys.argv[1:]; most = 4096; like = None
+    a = sys.argv[1:]; most = 4096; like = None; times = 64
     if '--like' in a: i = a.index('--like'); like = a[i + 1]; del a[i:i + 2]
+    if '--times' in a: i = a.index('--times'); times = int(a[i + 1]); del a[i:i + 2]
     if '--max' in a: i = a.index('--max'); most = int(a[i + 1]); del a[i:i + 2]
     if len(a) != 3 or a[0] not in ('extract', 'pack'): sys.exit(__doc__)
-    extract(a[1], a[2]) if a[0] == 'extract' else pack(a[1], a[2], most, like)
+    extract(a[1], a[2]) if a[0] == 'extract' else pack(a[1], a[2], most, like, times)

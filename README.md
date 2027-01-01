@@ -278,6 +278,8 @@ have not been tested. Please report problems.
 
 ## Credits
 
+- [Drakfix](https://github.com/Drakfix/Restrike) (Restrike): mouse look, high frame rate and movie fixes, and the fog, colour filter, bloom and bars switches.
+- [Kim2091](https://openmodeldb.info/models/4x-PBRify-UpscalerV4): the PBRify V4 model that `make-hd-textures.ps1` uses (CC0).
 - [alicezuberg930](https://github.com/alicezuberg930), for finding and fixing the cause of a "device lost" black screen (#100).
 - [ps3recomp](https://github.com/sp00nznet/ps3recomp) by sp00nznet and
   contributors (see [ps3recomp/CONTRIBUTORS.md](ps3recomp/CONTRIBUTORS.md)).
