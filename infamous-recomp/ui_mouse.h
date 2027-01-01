@@ -4,26 +4,41 @@
  * over the page's rows here: the row under a pointer that moved gets the highlight, in the way the game gives it. cellPad.c turns
  * the click into Cross (or into Right, for a row that has nothing but left and right) and the right button into Circle.
  *   page: +2C4 rows {objects, number}, +2D4 what its buttons do {kind 0 = go to, buttons, from, to}, +2E4 the highlighted row.
- *   A row has no place of its own. Its text has: a place on the page's picture (+60 in the parent's list of matrices, +F8) and its
- *   middle and lower edge from there (+90). The page is drawn in units of a 1280x720 picture with 0,0 in the middle and y upwards.
- * Which text belongs to which row: known for the pause menu and the saves. For other pages it is the column of texts that has as many
- * lines as the page has rows. A page where neither fits keeps the steps of before (cellPad.c). UI_MOUSE=0 disables. Log: "[uimouse]". */
+ *   A row has no place of its own. Its texts have: bone (+60) of the page's list of matrices (+F8) and an offset from it (+90), which is the
+ *   middle of the text. The page is drawn in units of a 1280x720 picture with 0,0 in the middle and y upwards.
+ * All pages are in memory all the time, and the same ids are in more than one: only texts of the page's own group count (+20 of an object's
+ * record). Which text belongs to which row: the pages of the pause menu give every row the same number of bones (PAGES, from core.xpp);
+ * the powers are icons (POWERS). Other pages: the column of texts that has as many lines as the page has rows. A page where nothing
+ * fits keeps the steps of before, sideways too (cellPad.c). UI_MOUSE=0 disables. Log: "[uimouse]". */
 extern "C" { extern volatile float g_uim_x, g_uim_y; extern volatile int g_uim_on, g_uim_hit, g_uim_side; extern volatile long g_uim_moves; extern volatile unsigned long long g_uim_ms; }
 void func_00498BC8(ppu_context*);
 namespace ui_mouse {
-struct Text { uint32_t oid, parent; float x, y, h, w; };   /* middle, lower edge */
+struct Text { uint32_t oid, parent, group; int bone; float x, y, h, w; };   /* the middle */
 struct Row { uint32_t oid; float x, y, h, w; };
-/* the pause menu of the US disc */
-const uint32_t PAUSE_ROW[7] = { 0x19EA9, 0x19EAE, 0x19EAF, 0x19EB0, 0x19EB1, 0x19EB2, 0x1B59F }, PAUSE_A[7] = { 0x19E9E, 0x19EA7, 0x19EA5, 0x19EA3, 0x19EA2, 0x19E9F, 0x1B59D },
-               PAUSE_B[7] = { 0x19E9D, 0x19EA8, 0x19EA6, 0x19EA4, 0x19EA1, 0x19EA0, 0x1B59E };
+/* US disc: page, bone of the first row's first text, bones a row has, how many of them are the row's own texts */
+struct Page { uint32_t oid; int first, stride, own; };
+const Page PAGES[] = { { 0x0008C, 4, 4, 2 }, { 0x19E9C, 4, 4, 2 } /* saves */, { 0x1A226, 4, 6, 3 } /* options */, { 0x19F2A, 6, 7, 2 } /* dead drops */ };
+/* The powers page: two lines of icons (five bones each, the first is the icon's place) and, over them, a list of one power's stages */
+const uint32_t P_PAGE = 0x1AC8E, P_LINE1 = 0x1C0D1, P_LINE2 = 0x1C0E2;
+struct Icon { uint32_t oid; int bone; };
+const Icon LINE1[] = { { 0x1C0DF, 21 }, { 0x1C0E0, 11 }, { 0x1C0DE, 26 }, { 0x1C0DB, 31 }, { 0x1C0D3, 6 }, { 0x1C0E1, 16 }, { 0x1C0DD, 36 }, { 0x1C0DC, 1 } },
+           LINE2[] = { { 0x1C0E4, 6 }, { 0x1C0E9, 26 }, { 0x1C0E8, 11 }, { 0x1C0E5, 16 }, { 0x1C0EC, 31 }, { 0x1C0EB, 36 }, { 0x1C0EA, 21 }, { 0x1C0E6, 41 }, { 0x1C0E7, 1 } };
+const uint32_t STAGE_L[3] = { 0x1C169, 0x1C166, 0x1C162 }, STAGE_R[3] = { 0x1C161, 0x1C16C, 0x1C164 }, STAGE_ONE[3] = { 0x1C163, 0x1C16A, 0x1C16B };   /* two columns of three, or one */
 const uint32_t TEXT = 0x1D4, LISTS = 0x10000 - 24468;   /* the kind of a text; the world's lists of objects by kind */
 int s_list = -1; std::vector<Text> s_texts; std::vector<Row> s_rows; uint32_t s_page, s_told[24]; int s_told_n; long s_seen; float s_x = 1e9f, s_y;
 
 inline uint32_t rd(uint32_t a) { return vm_read32(a); }
 inline float rf(uint32_t a) { const uint32_t u = vm_read32(a); float f; std::memcpy(&f, &u, 4); return f; }
 inline bool ok(uint32_t p) { return p >= 0x10000u && p < 0xD0000000u && !(p & 3); }
+inline uint32_t rec(uint32_t o) { const uint32_t a = ok(o) ? rd(o + 0x14) : 0; return ok(a) ? a : 0; }
 inline uint32_t oid_of(uint32_t o) { const uint32_t r = ok(o) ? rd(o + 0x14) : 0; return ok(r) ? rd(r + 0xC) : 0xFFFFFFFFu; }
 uint32_t world(ppu_context* c) { const uint32_t t = rd((uint32_t)c->gpr[2] - 0x7D74); return ok(t) ? rd(t - 0x7FF8) : 0; }
+bool matrix(uint32_t parent, int bone, float m[4][3])   /* of a bone of an object */
+{
+    const uint32_t J = ok(parent) ? rd(parent + 0xF8) : 0; if (!ok(J) || bone < -1 || bone > 1024) return false;
+    for (uint32_t r = 0; r < 4; r++) for (uint32_t i = 0; i < 3; i++) m[r][i] = rf(J + (uint32_t)(bone + 1) * 64 + r * 16 + i * 4);
+    return true;
+}
 void texts(ppu_context* c)   /* all texts that are shown */
 {
     s_texts.clear(); const uint32_t W = world(c); if (!ok(W)) return;
@@ -39,10 +54,8 @@ void texts(ppu_context* c)   /* all texts that are shown */
         bool hidden = false; int up = 0; for (uint32_t p = o; ok(p) && up < 32; p = rd(p + 0x1C), up++) if (vm_read8(p + 0x58)) { hidden = true; break; }
         if (hidden) continue;
         Text t; t.oid = oid_of(o); t.parent = rd(o + 0x1C); float m[4][3] = { { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 0, 0, 0 } };
-        if (vm_read8(o + 0x64) && ok(t.parent)) {
-            const uint32_t J = rd(t.parent + 0xF8), k = rd(o + 0x60) + 1; if (!ok(J) || k > 1024) continue;
-            for (uint32_t r = 0; r < 4; r++) for (uint32_t i = 0; i < 3; i++) m[r][i] = rf(J + k * 64 + r * 16 + i * 4);
-        }
+        t.group = rec(o) ? rd(rec(o) + 0x20) : 0; t.bone = (int)rd(o + 0x60);
+        if (vm_read8(o + 0x64) && ok(t.parent) && !matrix(t.parent, t.bone, m)) continue;
         const float lx = rf(o + 0x90), ly = rf(o + 0x94);
         t.x = m[3][0] + lx * m[0][0] + ly * m[1][0]; t.y = m[3][1] + lx * m[0][1] + ly * m[1][1];
         t.h = 42.f * std::sqrt(m[1][0] * m[1][0] + m[1][1] * m[1][1]); t.w = rf(o + 0xC0) * std::sqrt(m[0][0] * m[0][0] + m[0][1] * m[0][1]);
@@ -64,18 +77,53 @@ std::vector<uint32_t> order(uint32_t page)   /* the rows up and down lead to, fr
     for (uint32_t o = top; o != 0xFFFFFFFFu && r.size() < 64 && std::find(r.begin(), r.end(), o) == r.end(); o = next(o)) r.push_back(o);
     return r;
 }
+uint32_t item(uint32_t page, uint32_t i) { const uint32_t o = rd(rd(page + 0x2C4) + i * 4); return ok(o) ? o : 0; }
+bool powers(uint32_t page, uint32_t ni, uint32_t group)
+{
+    uint32_t in = 0; const uint32_t f = rd(page + 0x2E4); for (uint32_t i = 0; i < ni; i++) if (oid_of(item(page, i)) == f) in = oid_of(rd(item(page, i) + 0x1C));
+    const bool lines = in == P_LINE1 || in == P_LINE2;
+    std::vector<std::pair<uint32_t, uint32_t>> st; bool two = false;   /* the stages of the power that is open: id, place 1..3 left, 5..7 right */
+    for (uint32_t i = 0; i < ni; i++) {
+        const uint32_t o = item(page, i), par = o ? rd(o + 0x1C) : 0, id = oid_of(o), pid = oid_of(par); if (!o || pid != (lines ? pid : in)) continue;
+        if (lines) {
+            int bone = -1; if (pid == P_LINE1) { for (const Icon& k : LINE1) if (k.oid == id) bone = k.bone; } else if (pid == P_LINE2) { for (const Icon& k : LINE2) if (k.oid == id) bone = k.bone; }
+            float m[4][3]; if (bone < 0 || !matrix(par, bone, m)) continue;
+            const float k = std::sqrt(m[0][0] * m[0][0] + m[0][1] * m[0][1]), h = 110.f * (k > 0.05f && k < 8.f ? k : 1.f);
+            if (std::fabs(m[3][0]) < 700.f && std::fabs(m[3][1]) < 400.f) s_rows.push_back({ id, m[3][0], m[3][1], h, h });
+        }
+        else if (rec(o)) { const uint32_t at = rd(rec(o) + 0x64); st.push_back({ id, at }); two |= at > 4; }
+    }
+    for (auto& e : st) {
+        const uint32_t k = e.second; if (k < 1 || k == 4 || k > 7) continue;
+        const uint32_t want = !two ? STAGE_ONE[k - 1] : k < 4 ? STAGE_L[k - 1] : STAGE_R[k - 5];
+        for (const Text& t : s_texts) if (t.oid == want && t.group == group) { s_rows.push_back({ e.first, t.x, t.y, 50.f, t.w }); break; }
+    }
+    /* right has to lead to the right, except from the end of a line back to its start: otherwise the places are not these */
+    const uint32_t a = rd(page + 0x2D4), n = rd(page + 0x2D8); int good = 0, bad = 0;
+    if (lines && ok(a) && n < 2000) for (uint32_t i = 0; i < n; i++) if (rd(a + i * 16) == 0 && rd(a + i * 16 + 4) == 8) {
+        const Row *p = nullptr, *q = nullptr; for (const Row& w : s_rows) { if (w.oid == rd(a + i * 16 + 8)) p = &w; if (w.oid == rd(a + i * 16 + 12)) q = &w; }
+        if (p && q && std::fabs(p->y - q->y) < 20.f) (q->x > p->x ? good : bad)++; }
+    if (bad > 2 && bad > good / 3) { static int told = 0; if (!told++) std::fprintf(stderr, "[uimouse] powers: %d of %d steps to the right go left\n", bad, good + bad); s_rows.clear(); }
+    return !s_rows.empty();
+}
 const char* rows(uint32_t page)
 {
-    s_rows.clear(); const uint32_t I = rd(page + 0x2C4), ni = rd(page + 0x2C8); if (!ok(I) || !ni || ni > 64) return "no rows";
-    auto known = [&](const uint32_t* row, const uint32_t* a, const uint32_t* b, int n) {
-        for (uint32_t i = 0; i < ni; i++) { const uint32_t o = oid_of(rd(I + i * 4)); for (int k = 0; k < n; k++) if (row[k] == o) for (const Text& t : s_texts) if (t.oid == a[k] || t.oid == b[k]) { s_rows.push_back({ o, t.x, t.y, t.h, t.w }); break; } }
-        return s_rows.size() >= 1;
-    };
-    if (known(PAUSE_ROW, PAUSE_A, PAUSE_B, 7)) return "pause";
-    if (known(save_menu::ROW_OID, save_menu::TXT_A, save_menu::TXT_B, save_menu::ROWS)) return "saves";
+    s_rows.clear(); const uint32_t I = rd(page + 0x2C4), ni = rd(page + 0x2C8), id = oid_of(page), group = rec(page) ? rd(rec(page) + 0x20) : 0; if (!ok(I) || !ni || ni > 200) return "no rows";
+    if (id == P_PAGE) return powers(page, ni, group) ? "powers" : "powers not recognised";
+    for (const Page& p : PAGES) if (p.oid == id) {
+        for (uint32_t i = 0; i < ni; i++) {
+            const uint32_t o = item(page, i), at = rec(o) ? rd(rec(o) + 0x64) : 0; if (at < 1 || at > 16) continue;   /* its number, from 1 */
+            float x0 = 1e9f, x1 = -1e9f, y = -1e9f;
+            for (const Text& t : s_texts) { const int k = t.bone - p.first - (int)(at - 1) * p.stride; if (t.group != group || t.parent != page || k < 0 || k >= p.own) continue;
+                x0 = std::fmin(x0, t.x - t.w * 0.5f); x1 = std::fmax(x1, t.x + t.w * 0.5f); y = std::fmax(y, t.y); }   /* the upper one: the details of a save hang below */
+            if (y > -1e8f) s_rows.push_back({ oid_of(o), (x0 + x1) * 0.5f, y, 42.f, x1 - x0 });
+        }
+        if (!s_rows.empty()) return "known";
+    }
     const std::vector<uint32_t> o = order(page); if (o.size() < 2) return "not a list";
     for (size_t i = 0; i < s_texts.size(); i++) {   /* the column of each text */
-        std::vector<Text> c; for (const Text& t : s_texts) if (t.parent == s_texts[i].parent && std::fabs(t.x - s_texts[i].x) < 3.f) { bool had = false; for (Text& u : c) had |= std::fabs(u.y - t.y) < 6.f; if (!had) c.push_back(t); }
+        if (s_texts[i].group != group) continue;
+        std::vector<Text> c; for (const Text& t : s_texts) if (t.group == group && t.parent == s_texts[i].parent && std::fabs(t.x - s_texts[i].x) < 3.f) { bool had = false; for (Text& u : c) had |= std::fabs(u.y - t.y) < 6.f; if (!had) c.push_back(t); }
         if (c.size() != o.size()) continue;
         std::sort(c.begin(), c.end(), [](const Text& a, const Text& b) { return a.y > b.y; });
         for (size_t k = 0; k < c.size(); k++) s_rows.push_back({ o[k], c[k].x, c[k].y, c[k].h, c[k].w });
@@ -85,21 +133,24 @@ const char* rows(uint32_t page)
 }
 void tell(uint32_t page, const char* how)   /* once for each page */
 {
-    const uint32_t I = rd(page + 0x2C4), id = oid_of(page); for (int i = 0; i < s_told_n; i++) if (s_told[i] == id) return;
+    const uint32_t I = rd(page + 0x2C4), id = oid_of(page) ^ (s_rows.empty() ? 0x80000000u : s_rows[0].oid << 8);
+    static unsigned long long empty; if (!s_rows.empty()) empty = 0; else { if (!empty) empty = GetTickCount64(); if (GetTickCount64() - empty < 1500) return; }   /* a page is not finished in its first moment */
+    for (int i = 0; i < s_told_n; i++) if (s_told[i] == id) return;
     if (s_told_n >= 24) return; s_told[s_told_n++] = id;
-    std::fprintf(stderr, "[uimouse] page %05X: %s, %u rows, %zu texts, pointer %.0f %.0f\n", id, how, rd(page + 0x2C8), s_texts.size(), g_uim_x, g_uim_y);
+    std::fprintf(stderr, "[uimouse] page %05X: %s, %u rows, %zu texts, pointer %.0f %.0f\n", oid_of(page), how, rd(page + 0x2C8), s_texts.size(), g_uim_x, g_uim_y);
     for (const Row& r : s_rows) std::fprintf(stderr, "[uimouse]   row %05X at %.0f %.0f, %.0f x %.0f\n", r.oid, r.x, r.y, r.w, r.h);
     if (s_rows.empty()) {
         if (ok(I)) for (uint32_t i = 0; i < rd(page + 0x2C8) && i < 24; i++) std::fprintf(stderr, "[uimouse]   item %05X\n", oid_of(rd(I + i * 4)));
-        for (size_t i = 0; i < s_texts.size() && i < 40; i++) { const Text& t = s_texts[i]; std::fprintf(stderr, "[uimouse]   text %05X in %05X at %.0f %.0f, %.0f x %.0f\n", t.oid, oid_of(t.parent), t.x, t.y, t.w, t.h); }
+        const uint32_t g = rec(page) ? rd(rec(page) + 0x20) : 0; int n = 0;
+        for (size_t i = 0; i < s_texts.size() && n < 40; i++) if (s_texts[i].group == g) { const Text& t = s_texts[i]; n++; std::fprintf(stderr, "[uimouse]   text %05X in %05X at %.0f %.0f, %.0f x %.0f\n", t.oid, oid_of(t.parent), t.x, t.y, t.w, t.h); }
     }
     const uint32_t a = rd(page + 0x2D4), n = rd(page + 0x2D8);
-    if (ok(a)) for (uint32_t i = 0; i < n && i < 48; i++) std::fprintf(stderr, "[uimouse]   button %u %04X %05X -> %05X\n", rd(a + i * 16), rd(a + i * 16 + 4), rd(a + i * 16 + 8), rd(a + i * 16 + 12));
+    if (ok(a)) for (uint32_t i = 0; s_rows.empty() && i < n && i < 48; i++) std::fprintf(stderr, "[uimouse]   button %u %04X %05X -> %05X\n", rd(a + i * 16), rd(a + i * 16 + 4), rd(a + i * 16 + 8), rd(a + i * 16 + 12));
 }
 bool sideways(uint32_t page, uint32_t oid)   /* left and right do something in this row */
 {
     const uint32_t a = rd(page + 0x2D4), n = rd(page + 0x2D8); if (!ok(a) || n > 200) return false;
-    for (uint32_t i = 0; i < n; i++) if ((rd(a + i * 16 + 4) & 8) && rd(a + i * 16 + 8) == oid) return true;
+    for (uint32_t i = 0; i < n; i++) if (rd(a + i * 16) != 0 && (rd(a + i * 16 + 4) & 8) && rd(a + i * 16 + 8) == oid) return true;
     return false;
 }
 void look(ppu_context* c, uint32_t page)
@@ -107,11 +158,16 @@ void look(ppu_context* c, uint32_t page)
     static unsigned long long at; const unsigned long long now = GetTickCount64();
     if (page != s_page || now - at > 60) { at = now; s_page = page; texts(c); tell(page, rows(page)); }
     if (s_rows.empty()) { if (now - g_uim_ms > 300) { g_uim_hit = -1; g_uim_side = 0; } return; }   /* unless another page was just found under the pointer */
-    float pitch = 1e9f; for (const Row& a : s_rows) for (const Row& b : s_rows) { const float d = std::fabs(a.y - b.y); if (&a != &b && d > 8.f && d < pitch) pitch = d; }
+    /* every row reaches half way to the next one, above and below the same */
     const float x = g_uim_x, y = g_uim_y; const Row* hit = nullptr; float best = 1e9f;
     for (const Row& r : s_rows) {
-        const float d = std::fabs(y - (r.y + r.h * 0.5f));
-        if (d <= (pitch < 200.f ? pitch : r.h * 1.3f) * 0.5f + 1.f && x > r.x - r.w * 0.5f - 60.f && x < r.x + r.w + 30.f && d < best) { best = d; hit = &r; }
+        float up = r.h * 0.65f, dn = up, lf = r.w * 0.5f + 60.f, rt = lf; bool u = false, d = false;
+        for (const Row& o : s_rows) { const float dy = o.y - r.y, dx = o.x - r.x;
+            if (dy > 8.f && dy < 110.f) { up = u ? std::fmin(up, dy * 0.5f) : dy * 0.5f; u = true; } else if (dy < -8.f && dy > -110.f) { dn = d ? std::fmin(dn, -dy * 0.5f) : -dy * 0.5f; d = true; }
+            if (std::fabs(dy) <= 8.f && dx > 8.f) rt = std::fmin(rt, dx * 0.5f); else if (std::fabs(dy) <= 8.f && dx < -8.f) lf = std::fmin(lf, -dx * 0.5f); }
+        if (!u && d) up = dn; if (!d && u) dn = up;
+        if (y > r.y + up || y < r.y - dn || x < r.x - lf || x > r.x + rt) continue;
+        const float q = std::fabs(y - r.y) + std::fabs(x - r.x) * (rt < r.w * 0.5f + 60.f || lf < r.w * 0.5f + 60.f ? 1.f : 0.f); if (q < best) { best = q; hit = &r; }
     }
     if (hit && g_uim_moves != s_seen && hit->oid != rd(page + 0x2E4)) {
         static int n; if (n++ < 12) std::fprintf(stderr, "[uimouse] pointer %.0f %.0f -> row %05X\n", x, y, hit->oid);

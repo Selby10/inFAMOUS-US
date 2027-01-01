@@ -617,7 +617,7 @@ void ps3_pad_mouse_inject(u32 ctrl)
 /* FREE CAMERA / PHOTO MODE (infamous-recomp/trainer.cpp): what the player's hands do, once a frame. While it is on the game gets a pad
  * with nothing pressed, and no mouse. Keyboard: keys; controller: the host pad. pressed: FCK_* that went down since the last call. */
 enum { FCK_TOGGLE = 1, FCK_FREEZE = 2, FCK_NEXT = 4, FCK_PREV = 8, FCK_MORE = 16, FCK_LESS = 32, FCK_FRAME = 64, FCK_VIGNETTE = 128,
-       FCK_COLE = 256, FCK_SHOT = 512, FCK_RESET = 1024, FCK_PANEL = 2048, FCK_LEAVE = 4096 };   /* the same in trainer.cpp */
+       FCK_COLE = 256, FCK_SHOT = 512, FCK_RESET = 1024, FCK_PANEL = 2048, FCK_LEAVE = 4096, FCK_CHANGE = 8192 };   /* the same in trainer.cpp */
 typedef struct { float mx, my, mz, lx, ly, px, py, speed, zoom, roll; unsigned pressed, held; } ps3_freecam_in;
 static volatile LONG s_fc_wheel;
 static float fc_axis(u8 v) { const float x = ((float)v - 127.5f) / 127.5f, a = fabsf(x); return a < 0.15f ? 0.0f : (x < 0 ? -1.0f : 1.0f) * (a - 0.15f) / 0.85f; }
@@ -633,15 +633,15 @@ void ps3_pad_freecam(ps3_freecam_in* o)
     if (focus) {
         if (FK(VK_F2) || (keys_in && FB(CELL_PAD_CTRL_L3) && FB(CELL_PAD_CTRL_R3) && !FK('V') && !FK(VK_MBUTTON))) now |= FCK_TOGGLE;
         if (g_freecam_on) {
-            static const struct { int vk; unsigned k; } key[] = { { 'P', FCK_FREEZE }, { VK_RIGHT, FCK_NEXT }, { VK_LEFT, FCK_PREV }, { VK_UP, FCK_MORE }, { VK_DOWN, FCK_LESS },
-                { 'B', FCK_FRAME }, { 'V', FCK_VIGNETTE }, { 'H', FCK_COLE }, { VK_RETURN, FCK_SHOT }, { 'R', FCK_RESET }, { VK_TAB, FCK_PANEL }, { VK_ESCAPE, FCK_LEAVE } };
-            static const struct { u16 b; unsigned k; } pad[] = { { CELL_PAD_CTRL_SQUARE, FCK_FREEZE }, { CELL_PAD_CTRL_RIGHT, FCK_NEXT }, { CELL_PAD_CTRL_LEFT, FCK_PREV }, { CELL_PAD_CTRL_UP, FCK_MORE }, { CELL_PAD_CTRL_DOWN, FCK_LESS },
-                { CELL_PAD_CTRL_SELECT, FCK_FRAME }, { CELL_PAD_CTRL_CROSS, FCK_SHOT }, { CELL_PAD_CTRL_TRIANGLE, FCK_PANEL }, { CELL_PAD_CTRL_CIRCLE, FCK_LEAVE }, { CELL_PAD_CTRL_START, FCK_LEAVE } };
+            static const struct { int vk; unsigned k; } key[] = { { VK_SPACE, FCK_CHANGE }, { VK_RIGHT, FCK_NEXT }, { VK_LEFT, FCK_PREV }, { VK_UP, FCK_MORE }, { VK_DOWN, FCK_LESS },
+                { VK_RETURN, FCK_SHOT }, { 'R', FCK_RESET }, { VK_TAB, FCK_PANEL }, { VK_ESCAPE, FCK_LEAVE } };
+            static const struct { u16 b; unsigned k; } pad[] = { { CELL_PAD_CTRL_SQUARE, FCK_CHANGE }, { CELL_PAD_CTRL_RIGHT, FCK_NEXT }, { CELL_PAD_CTRL_LEFT, FCK_PREV }, { CELL_PAD_CTRL_UP, FCK_MORE }, { CELL_PAD_CTRL_DOWN, FCK_LESS },
+                { CELL_PAD_CTRL_CROSS, FCK_SHOT }, { CELL_PAD_CTRL_TRIANGLE, FCK_PANEL }, { CELL_PAD_CTRL_CIRCLE, FCK_LEAVE }, { CELL_PAD_CTRL_START, FCK_LEAVE } };
             int any_key = 0;
             for (unsigned i = 0; i < sizeof key / sizeof key[0]; i++) if (FK(key[i].vk)) { now |= key[i].k; any_key = 1; }
             /* keys are in the host pad as well (Esc = Start, Enter = Start, C = Circle ...): a button counts only with no key down */
             for (int vk = 'A'; vk <= 'Z' && !any_key; vk++) any_key = FK(vk);
-            any_key |= FK(VK_SPACE) || FK(VK_CONTROL) || FK(VK_SHIFT) || FK(VK_BACK);
+            any_key |= FK(VK_CONTROL) || FK(VK_SHIFT) || FK(VK_BACK);
             if (keys_in && !any_key) for (unsigned i = 0; i < sizeof pad / sizeof pad[0]; i++) if (FB(pad[i].b)) now |= pad[i].k;
         }
     }
@@ -981,15 +981,26 @@ static void pad_poll_kbm(int merge)
     if (s_mm_btn[1] == 2) btns |= CELL_PAD_CTRL_CIRCLE;
     if (menu_mouse) {
         const double now_ms = pad_ms();
-        s_mm_y += (pointer ? 0.0f : (float)raw_dy) - (float)raw_wheel * (MOUSE_MENU_STEP / 120.0f);
+        /* wheel: the rows, or the value of a row that has one (Options). Without a pointer the movement steps through the page, sideways too. */
+        static float s_mm_x; const int value = pointer && g_uim_hit == 1 && g_uim_side; const float wh = (float)raw_wheel * (MOUSE_MENU_STEP / 120.0f);
+        s_mm_y += (pointer ? 0.0f : (float)raw_dy) - (value ? 0.0f : wh); s_mm_x += (pointer ? 0.0f : (float)raw_dx) + (value ? wh : 0.0f);
+        if (!pointer && fabsf((float)raw_dx) > 2.0f * fabsf((float)raw_dy)) s_mm_y *= 0.7f; else if (!pointer && fabsf((float)raw_dy) > 2.0f * fabsf((float)raw_dx)) s_mm_x *= 0.7f;   /* one way at a time */
+        if (s_mm_x > 3.0f * MOUSE_MENU_STEP) s_mm_x = 3.0f * MOUSE_MENU_STEP; if (s_mm_x < -3.0f * MOUSE_MENU_STEP) s_mm_x = -3.0f * MOUSE_MENU_STEP;
         if (s_mm_y > 3.0f * MOUSE_MENU_STEP) s_mm_y = 3.0f * MOUSE_MENU_STEP;       /* a flick is no more than three rows */
         if (s_mm_y < -3.0f * MOUSE_MENU_STEP) s_mm_y = -3.0f * MOUSE_MENU_STEP;
         if (now_ms >= s_mm_until) {
             if (s_mm_dir) { s_mm_dir = 0; s_mm_until = now_ms + 40.0; }             /* let go between two rows */
             else if (fabsf(s_mm_y) >= MOUSE_MENU_STEP) { s_mm_dir = s_mm_y > 0 ? 1 : -1; s_mm_y -= (float)s_mm_dir * MOUSE_MENU_STEP; s_mm_until = now_ms + 50.0; }
+            else if (fabsf(s_mm_x) >= MOUSE_MENU_STEP) { s_mm_dir = s_mm_x > 0 ? 2 : -2; s_mm_x -= (float)(s_mm_dir / 2) * MOUSE_MENU_STEP; s_mm_until = now_ms + 50.0; }
         }
-        if (s_mm_dir) btns |= s_mm_dir > 0 ? CELL_PAD_CTRL_DOWN : CELL_PAD_CTRL_UP;
+        if (s_mm_dir) btns |= s_mm_dir == 1 ? CELL_PAD_CTRL_DOWN : s_mm_dir == -1 ? CELL_PAD_CTRL_UP : s_mm_dir == 2 ? CELL_PAD_CTRL_RIGHT : CELL_PAD_CTRL_LEFT;
     } else { s_mm_y = 0.0f; s_mm_dir = 0; }
+    {   /* Settings > Photo Mode was chosen from the pause menu: leave that first (Start closes all of it) */
+        extern volatile unsigned long long g_photo_req_ms; static unsigned long long was; static double press, again; const unsigned long long rq = g_photo_req_ms; const double t = pad_ms();
+        if (rq != was) { was = rq; press = 0.0; again = t + 350.0; }
+        if (rq && input_now - rq < 6000 && paused_now && !g_uiov_menu_open && !g_freecam_on && t >= again) { press = t + 90.0; again = t + 1500.0; }
+        if (t < press) btns |= CELL_PAD_CTRL_START;
+    }
     if (KD('Q'))        btns |= CELL_PAD_CTRL_L2;
     if (KD('R'))        btns |= CELL_PAD_CTRL_R2;
     if (KD('V'))        btns |= CELL_PAD_CTRL_L3;

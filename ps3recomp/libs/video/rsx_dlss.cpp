@@ -31,6 +31,7 @@
 #include <vector>
 #include <atomic>
 #include <cstddef>
+#include <dxgi1_6.h>
 
 #ifdef PS3RECOMP_NGX
 #include "nvsdk_ngx.h"
@@ -51,6 +52,7 @@
 #include "rsx_dlss.h"
 #include "../../third_party/ffx_fsr1/fsr1_cs.h"   /* AMD FSR 1.0 (MIT), compiled shaders */
 
+#pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "d3dcompiler.lib")
 
@@ -64,7 +66,7 @@ struct Cfg {
     float mipbias = -1.0f, jsign = 1.0f;
     int mipbias_set = 0;     /* DLSS_MIPBIAS given (else log2(render / output) - 1) */
     int preset = 0;          /* NVSDK_NGX_DLSS_Hint_Render_Preset value, 0 = default */
-    int backend = 0;         /* 0 NVIDIA DLSS (NGX), 1 AMD FSR (FSR API), 2 AMD FSR 1.0 (spatial: this frame only, built in) */
+    int backend = 0;         /* 0 NVIDIA DLSS (NGX), 1 AMD FSR (FSR API), 2 AMD FSR 1.0 (spatial: this frame only, built in), 3 Intel XeSS (libxess.dll) */
     float fsr1_sharp = 0.2f; /* FSR1_SHARPNESS: RCAS stops, 0 = sharpest, 2 = soft */
     float fsr_sharp = 0.0f;  /* FSR_SHARPNESS: FSR's own sharpening (RCAS), 0 off .. 1 */
     char fsr_ver[16] = {0};  /* FSR_VERSION: pick the FSR provider whose name contains this ("3.1", "4"), else the best */
@@ -75,13 +77,15 @@ const float kModeRatio[5] = { 1.0f, 0.6667f, 0.58f, 0.5f, 0.3333f };
 const char* const kModeName[5] = { "DLAA", "Quality", "Balanced", "Performance", "Ultra Performance" };
 const float kFsrRatio[5] = { 1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f / 3.0f };
 const char* const kFsrName[5] = { "Native AA", "Quality", "Balanced", "Performance", "Ultra Performance" };
+const float kXessRatio[5] = { 1.0f, 1.0f / 1.7f, 0.5f, 1.0f / 2.3f, 1.0f / 1.5f };   /* Intel XeSS (backend 3) */
+const char* const kXessName[5] = { "Native AA", "Quality", "Balanced", "Performance", "Ultra Quality" };
 const float kFsr1Ratio[5] = { 1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f / 1.3f };   /* FSR 1.0 (backend 2) */
 const char* const kFsr1Name[5] = { "off", "Quality", "Balanced", "Performance", "Ultra Quality" };
 Cfg g;
 int g_cfg_loaded = 0;
-inline float ratio_of(int m) { return g.backend == 2 ? kFsr1Ratio[m] : g.backend ? kFsrRatio[m] : kModeRatio[m]; }
-inline const char* name_of(int m) { return g.backend == 2 ? kFsr1Name[m] : g.backend ? kFsrName[m] : kModeName[m]; }
-#define TAG (g.backend == 2 ? "[FSR1]" : g.backend ? "[FSR]" : "[DLSS]")
+inline float ratio_of(int m) { return g.backend == 3 ? kXessRatio[m] : g.backend == 2 ? kFsr1Ratio[m] : g.backend ? kFsrRatio[m] : kModeRatio[m]; }
+inline const char* name_of(int m) { return g.backend == 3 ? kXessName[m] : g.backend == 2 ? kFsr1Name[m] : g.backend ? kFsrName[m] : kModeName[m]; }
+#define TAG (g.backend == 3 ? "[XESS]" : g.backend == 2 ? "[FSR1]" : g.backend ? "[FSR]" : "[DLSS]")
 
 void cfg_load()
 {
@@ -93,7 +97,8 @@ void cfg_load()
         const char* d0 = getenv("DLSS"); const char* f0 = getenv("FSR");
         if (u && *u && !(d0 && *d0) && !(f0 && *f0)) {
             const char* m = strchr(u, '_');
-            if (!_strnicmp(u, "fsr1", 4)) { _putenv_s("FSR1", m ? m + 1 : "quality"); }
+            if (!_strnicmp(u, "xess", 4)) { _putenv_s("XESS", m ? m + 1 : "quality"); }
+            else if (!_strnicmp(u, "fsr1", 4)) { _putenv_s("FSR1", m ? m + 1 : "quality"); }
             else if (!_stricmp(u, "dlaa") || !_strnicmp(u, "dlss", 4)) { _putenv_s("DLSS", "1"); if (m) _putenv_s("DLSS_MODE", m + 1); }
             else if (!_strnicmp(u, "fsr", 3)) { _putenv_s("FSR", "1"); if (m && _stricmp(m + 1, "native")) _putenv_s("FSR_MODE", m + 1); }
         }
@@ -141,12 +146,16 @@ void cfg_load()
         if ((e = getenv("FSR1_SHARPNESS")) && *e) { g.fsr1_sharp = (float)atof(e); if (!(g.fsr1_sharp >= 0)) g.fsr1_sharp = 0; if (g.fsr1_sharp > 2) g.fsr1_sharp = 2; }
         return;
     }
+    if ((e = getenv("XESS")) && *e && *e != '0' && _stricmp(e, "off") != 0) {   /* XESS=native|ultra|quality|balanced|performance */
+        g.mode = 1; g.backend = 3;
+        g.up = !_stricmp(e, "native") ? 0 : !_strnicmp(e, "ultra", 5) ? 4 : !_stricmp(e, "balanced") ? 2 : !_stricmp(e, "performance") ? 3 : 1;
+    }
     if ((e = getenv("FSR_FG")) && *e && *e != '0' && _stricmp(e, "off") != 0) g.fg = 1;
 }
 
 /* ---------------------------------------------------------------- NGX state */
 ID3D12Device* s_dev = nullptr;
-int s_ngx_ok = 0, s_ffx_ok = 0, s_fsr1_ok = 0, s_failed = 0;
+int s_ngx_ok = 0, s_ffx_ok = 0, s_fsr1_ok = 0, s_xess_ok = 0, s_failed = 0;
 #ifdef PS3RECOMP_NGX
 NVSDK_NGX_Parameter* s_params = nullptr;
 NVSDK_NGX_Handle* s_feature = nullptr;
@@ -204,6 +213,45 @@ int ffx_load()
     return ok;
 }
 #endif
+/* ---- Intel XeSS Super Resolution (libxess.dll, loaded at run time; works on every card with shader model 6.4, best on Intel Arc).
+ * The few declarations it needs, after Intel's public interface (xess.h, xess_d3d12.h 3.0), so that the SDK is not needed to build. */
+#pragma pack(push, 8)
+struct XessExec { ID3D12Resource *color, *velocity, *depth, *exposure, *responsive, *output; float jx, jy, exposure_scale; uint32_t reset, w, h;
+                  uint32_t color_at[2], mv_at[2], depth_at[2], mask_at[2], reserved[2], out_at[2]; ID3D12DescriptorHeap* heap; uint32_t heap_at; };
+struct XessInit { uint32_t out[2]; int quality; uint32_t flags, node, visible; ID3D12Heap* buf; uint64_t buf_at; ID3D12Heap* tex; uint64_t tex_at; void* lib; };
+#pragma pack(pop)
+struct XessVersion { uint16_t major, minor, patch, reserved; };
+typedef struct XessCtx* XessHandle;
+int (*p_xeCreate)(ID3D12Device*, XessHandle*) = nullptr; int (*p_xeInit)(XessHandle, const XessInit*) = nullptr;
+int (*p_xeExecute)(XessHandle, ID3D12GraphicsCommandList*, const XessExec*) = nullptr; int (*p_xeDestroy)(XessHandle) = nullptr;
+int (*p_xeVersion)(XessVersion*) = nullptr; int (*p_xeVelocity)(XessHandle, float, float) = nullptr; int (*p_xeLog)(XessHandle, int, void (*)(const char*, int)) = nullptr;
+int (*p_xeInput)(XessHandle, const uint32_t*, int, uint32_t*, uint32_t*, uint32_t*) = nullptr;
+XessHandle s_xess = nullptr;
+/* next to the exe, else in xess-sdk\bin of the install (XESS_DLL_DIR overrides) */
+int xess_path(wchar_t* path)
+{
+    wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH); if (wchar_t* sl = wcsrchr(exe, L'\\')) *sl = 0;
+    const char* xd = getenv("XESS_DLL_DIR"); wchar_t dir[MAX_PATH];
+    if (xd && *xd) { MultiByteToWideChar(CP_ACP, 0, xd, -1, dir, MAX_PATH); _snwprintf(path, MAX_PATH + 64, L"%ls\\libxess.dll", dir); if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return 1; }
+    static const wchar_t* const rel[] = { L"", L"\\..\\..\\xess-sdk\\bin" };
+    for (const wchar_t* r : rel) { _snwprintf(path, MAX_PATH + 64, L"%ls%ls\\libxess.dll", exe, r); if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return 1; }
+    return 0;
+}
+int xess_load()
+{
+    static int done = 0, ok = 0; if (done) return ok; done = 1;
+    wchar_t path[MAX_PATH + 64]; HMODULE h = xess_path(path) ? LoadLibraryExW(path, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH) : nullptr;
+    if (h) {
+#define XE(p, n) p = (decltype(p))(void*)GetProcAddress(h, n)
+        XE(p_xeCreate, "xessD3D12CreateContext"); XE(p_xeInit, "xessD3D12Init"); XE(p_xeExecute, "xessD3D12Execute"); XE(p_xeDestroy, "xessDestroyContext");
+        XE(p_xeVersion, "xessGetVersion"); XE(p_xeVelocity, "xessSetVelocityScale"); XE(p_xeLog, "xessSetLoggingCallback"); XE(p_xeInput, "xessGetOptimalInputResolution");
+#undef XE
+    }
+    ok = h && p_xeCreate && p_xeInit && p_xeExecute && p_xeDestroy;
+    if (!ok) fprintf(stderr, "[XESS] libxess.dll not found or incomplete (next to the exe or in xess-sdk\\bin)%c", 10);
+    return ok;
+}
+void xess_message(const char* m, int level) { static int n = 0; if (n++ < 40) fprintf(stderr, "[XESS] %s: %s%c", level >= 3 ? "error" : "warning", m, 10); }
 uint32_t s_feat_w = 0, s_feat_h = 0;
 uint32_t s_render_w = 0, s_render_h = 0;   /* the size the game renders at */
 /* 1 = no DLSS / FSR that needs depth and camera, but rsx_hide.inl does: draws are noted, the scene's depth is copied and moving
@@ -215,7 +263,7 @@ inline bool upscaling() { return s_out_w != s_render_w || s_out_h != s_render_h;
 
 void fail(const char* what, long long code)
 {
-    fprintf(stderr, "%s %s failed (0x%llX) -- %s off for this run%c", TAG, what, (unsigned long long)code, g.backend ? "FSR" : "DLSS", 10);
+    fprintf(stderr, "%s %s failed (0x%llX) -- %s off for this run%c", TAG, what, (unsigned long long)code, g.backend == 3 ? "XeSS" : g.backend ? "FSR" : "DLSS", 10);
     s_failed = 1;
 }
 
@@ -997,8 +1045,33 @@ int ngx_create(ID3D12GraphicsCommandList* cl)
     return 1;
 }
 #endif
+int xess_create()
+{
+    const int mode = upscaling() ? (g.up ? g.up : 1) : 0;
+    if (s_xess && s_feat_w == s_render_w && s_feat_h == s_render_h && s_feat_mode == mode) return 1;
+    rsx_late_wait();   /* Init may be called again, but not while the card works with it */
+    if (!s_xess) {
+        const int r = p_xeCreate(s_dev, &s_xess);
+        if (r < 0 || !s_xess) { s_xess = nullptr; fail(r == -1 ? "XeSS on this graphics card" : "XeSS context creation", r); return 0; }
+        if (r > 0) fprintf(stderr, "[XESS] the graphics driver is old (%d)%c", r, 10);
+        if (p_xeLog) p_xeLog(s_xess, 2, xess_message);
+    }
+    static const int q[5] = { 106, 103, 102, 101, 104 };   /* AA, Quality, Balanced, Performance, Ultra Quality */
+    XessInit in = {}; in.out[0] = s_out_w; in.out[1] = s_out_h; in.quality = q[mode];
+    in.flags = 1u << 6;   /* the colour is the finished, tone-mapped 8-bit image; motion vectors at render size, depth 0 near .. 1 far */
+    const int r = p_xeInit(s_xess, &in);
+    if (r < 0) { fail("XeSS init", r); p_xeDestroy(s_xess); s_xess = nullptr; return 0; }
+    if (p_xeVelocity) p_xeVelocity(s_xess, 1.0f, 1.0f);   /* in render pixels */
+    XessVersion v = {}; if (p_xeVersion) p_xeVersion(&v);
+    uint32_t best[2] = {}, lo[2] = {}, hi[2] = {}; if (p_xeInput) p_xeInput(s_xess, in.out, in.quality, best, lo, hi);
+    s_feat_w = s_render_w; s_feat_h = s_render_h; s_feat_mode = mode;
+    fprintf(stderr, "[XESS] %s %ux%u -> %ux%u created (version %u.%u.%u; it asks for %ux%u, takes %ux%u to %ux%u)%c", kXessName[mode], s_render_w, s_render_h, s_out_w, s_out_h,
+            v.major, v.minor, v.patch, best[0], best[1], lo[0], lo[1], hi[0], hi[1], 10);
+    return 1;
+}
 int create_feature(ID3D12GraphicsCommandList* cl)
 {
+    if (g.backend == 3) return xess_create();
 #ifdef PS3RECOMP_FFX
     if (g.backend) return ffx_create();
 #endif
@@ -1051,7 +1124,14 @@ void rsx_dlss_device_init(ID3D12Device* dev, uint32_t render_w, uint32_t render_
         s_jphases = ph > 64.0f ? 64u : ph < 16.0f ? 16u : (uint32_t)ceilf(ph);
     }
     if (g.probe) { s_pskip = g.probe; fprintf(stderr, "[DLSS] probe armed: frame after %d gameplay frames%c", g.probe, 10); }
-    if (!g.mode || !dev || s_ngx_ok || s_ffx_ok || s_fsr1_ok || s_failed) return;
+    if (!g.mode || !dev || s_ngx_ok || s_ffx_ok || s_fsr1_ok || s_xess_ok || s_failed) return;
+    if (g.backend == 3) {
+        if (!xess_load()) { fprintf(stderr, "[XESS] -- off%c", 10); s_failed = 1; return; }
+        s_xess_ok = 1;
+        fprintf(stderr, "[XESS] ready: %s, render %ux%u -> output %ux%u, jitter %s (%u phases), motion vectors %s, mip bias %+.2f%c", kXessName[upscaling() ? (g.up ? g.up : 1) : 0],
+                s_render_w, s_render_h, s_out_w, s_out_h, g.jitter ? "on" : "off", s_jphases, g.mv ? "on" : "off", g.mipbias, 10);
+        return;
+    }
     if (g.backend == 2) {
         s_fsr1_ok = 1;
         fprintf(stderr, "[FSR1] ready: FSR 1.0 %s, render %ux%u -> output %ux%u, sharpness %.2f stops, mip bias %+.2f%s%c", kFsr1Name[g.up],
@@ -1120,7 +1200,26 @@ void rsx_dlss_device_init(ID3D12Device* dev, uint32_t render_w, uint32_t render_
 #endif
 }
 
-int rsx_dlss_active(void) { return (s_ngx_ok || s_ffx_ok || s_fsr1_ok) && !s_failed; }
+int rsx_dlss_active(void) { return (s_ngx_ok || s_ffx_ok || s_fsr1_ok || s_xess_ok) && !s_failed; }
+/* what can work on this PC, for the settings menu: 1 DLSS, 2 FSR 3 / 4, 4 XeSS (FSR 1.0 always does) */
+int rsx_dlss_kinds(void)
+{
+    static int k = -1; if (k >= 0 && s_dev) return k;
+    k = 0; wchar_t p[MAX_PATH + 64]; if (xess_path(p)) k |= 4;
+#ifdef PS3RECOMP_FFX
+    k |= 2;
+#endif
+#ifdef PS3RECOMP_NGX
+    IDXGIFactory1* f = nullptr;
+    if (SUCCEEDED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&f)) && f) {
+        IDXGIAdapter1* a = nullptr; LUID l = {}; if (s_dev) l = s_dev->GetAdapterLuid();
+        for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; i++) { DXGI_ADAPTER_DESC1 d = {}; a->GetDesc1(&d); a->Release();
+            if (d.VendorId == 0x10DE && (!s_dev || (d.AdapterLuid.LowPart == l.LowPart && d.AdapterLuid.HighPart == l.HighPart))) k |= 1; }
+        f->Release();
+    } else k |= 1;
+#endif
+    return k;
+}
 static int collecting(void) { return s_watch || (rsx_dlss_active() && g.mv); }   /* camera and objects of every scene draw (g.mv is 0 for FSR 1.0) */
 int rsx_dlss_watching(void) { return s_watch; }
 int rsx_dlss_upscaling(void) { return rsx_dlss_active() && upscaling(); }
@@ -1591,8 +1690,18 @@ int dlss_frame(ID3D12GraphicsCommandList* cl, ID3D12Resource* bb, ID3D12Resource
         if (!f.QuadPart) QueryPerformanceFrequency(&f);
         dt_ms = t0.QuadPart ? (float)((double)(t.QuadPart - t0.QuadPart) * 1000.0 / (double)f.QuadPart) : 16.6f;
         t0 = t; }
+    if (g.backend == 3) {
+        XessExec x = {}; x.color = s_in; x.velocity = s_mv; x.depth = s_dz; x.output = s_out;
+        x.jx = g.jsign * s_exec.jx; x.jy = g.jsign * s_exec.jy; x.exposure_scale = 1.0f; x.reset = (uint32_t)reset; x.w = w; x.h = h;
+        const int r = p_xeExecute(s_xess, cl, &x);
+        if (r < 0) {
+            static int n = 0; if (n++ < 5) fprintf(stderr, "[XESS] execute failed (%d)%c", r, 10);
+            s_hist_ok = 0;
+            return 0;
+        }
+    }
 #ifdef PS3RECOMP_FFX
-    if (g.backend) {
+    if (g.backend == 1) {
         float nearp = 10.0f, farp = 100000.0f, fov = 1.0f;
         if (s_exec.cam_valid) cam_planes(s_exec.cam, &nearp, &farp, &fov);
         { static int n = 0; if (n++ == 0) fprintf(stderr, "[FSR] camera: near %.3f, far %.1f, vertical fov %.1f deg%c", nearp, farp, fov * 57.29578f, 10); }
@@ -1795,7 +1904,7 @@ extern "C" int rsx_dlss_wrap_swapchain(void** swap3, ID3D12CommandQueue* queue)
     cfg_load();
 #ifdef PS3RECOMP_FFX_FG
     if (!g.fg) return 0;
-    if (!rsx_dlss_active() || g.backend == 2) { fprintf(stderr, "[FSR] frame generation needs DLSS or FSR on (their depth and motion vectors) -- off%c", 10); return 0; }
+    if (!rsx_dlss_active() || g.backend == 2) { fprintf(stderr, "[FSR] frame generation needs DLSS, FSR or XeSS on (their depth and motion vectors) -- off%c", 10); return 0; }
     if (!swap3 || !*swap3 || !queue || !ffx_load()) return 0;
     IDXGISwapChain3* sc3 = (IDXGISwapChain3*)*swap3;
     IDXGISwapChain4* sc4 = nullptr;
@@ -1992,17 +2101,18 @@ extern "C" void rsx_dlss_reload(void)
 #ifdef PS3RECOMP_FFX
     if (s_ffx && p_ffxDestroy) { rsx_late_wait(); p_ffxDestroy(&s_ffx, nullptr); s_ffx = nullptr; }
 #endif
+    if (s_xess) { rsx_late_wait(); p_xeDestroy(s_xess); s_xess = nullptr; }
     s_feat_w = s_feat_h = 0; s_feat_mode = 0;
     release(s_zcopy); release(s_zother); s_zviews = 0; s_srv_for = nullptr; s_zc_w = s_zc_h = 0;
     /* ensure_resources makes every buffer again (FSR 1.0 needs one more); with the upscaler off nobody would, and they stayed: 540 MB at 4K */
     release(s_in); release(s_out); release(s_mv); release(s_dz); release(s_hud); release(s_prev); release(s_pdz); s_res_w = s_res_h = 0;
     for (int j = 0; j < RSX_DLSS_OVL_MAX; j++) for (int a = 0; a < 2; a++) release(s_ov[j][a]);
-    s_ngx_ok = s_ffx_ok = s_fsr1_ok = s_failed = 0;
+    s_ngx_ok = s_ffx_ok = s_fsr1_ok = s_xess_ok = s_failed = 0;
     s_csnap = s_fsnap = 0;
     for (int& h : s_ov_have) h = 0;
     notes_clear();
     /* what UPSCALER had been turned into, or the launcher's own choice: the menu's word counts now */
-    static const char* const k[] = { "DLSS", "DLSS_MODE", "FSR", "FSR_MODE", "FSR1" };
+    static const char* const k[] = { "DLSS", "DLSS_MODE", "FSR", "FSR_MODE", "FSR1", "XESS" };
     for (const char* e : k) _putenv_s(e, "");
     const int probe = g.probe;
     g = Cfg(); g_cfg_loaded = 0; cfg_load();

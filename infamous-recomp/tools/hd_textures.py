@@ -20,6 +20,19 @@ MODEL = 'https://github.com/Kim2091/Kim2091-Models/releases/download/4x-PBRify_U
 T, P = 128, 16      # a tile, and what it sees beyond its edges
 
 
+def redrawn():
+    """Checksum and hash of the button prompts and map symbols: the port has its own, drawn large (assets/pad_icons.bin, map_icons.bin)."""
+    import struct
+    r = set(); root = Path(__file__).resolve().parents[1] / 'assets'
+    for name, magic, which in (('pad_icons.bin', b'IFPADIC4', 1), ('map_icons.bin', b'IFMAPIC1', 0)):
+        f = root / name
+        if not f.exists(): continue
+        b = f.read_bytes()
+        if b[:8] != magic: continue
+        for i in range(struct.unpack_from('<3I', b, 8)[which]): w, h, c, _, _, _, n = struct.unpack_from('<6IQ', b, 20 + 32 * i); r.add('%08x_%016x' % (c, n))
+    return r
+
+
 def extract(usr, out, only):
     out.mkdir(parents=True, exist_ok=True); done = out / 'done.txt'
     if done.exists(): return
@@ -85,7 +98,7 @@ class Upscaler:
 def upscale(src, out, model):
     out.mkdir(parents=True, exist_ok=True); files = sorted(src.glob('*.png')); skip = out / 'left alone.txt'
     left = set(skip.read_text().split()) if skip.exists() else set()
-    todo = [f for f in files if f.name not in left and not (out / f.name).exists()]
+    own = redrawn(); todo = [f for f in files if f.name not in left and f.name[:25] not in own and not (out / f.name).exists()]
     if not todo: return
     if not model.exists():
         print('Downloading the model (134 MB)'); model.parent.mkdir(parents=True, exist_ok=True); tmp = model.with_suffix('.part'); urllib.request.urlretrieve(MODEL, tmp); os.replace(tmp, model)

@@ -281,6 +281,7 @@ have not been tested. Please report problems.
 - [Drakfix](https://github.com/Drakfix/Restrike) (Restrike): mouse look, the Aspect Ratio setting (5:4 to 32:9), high frame rate and movie fixes, and the fog, colour filter, bloom and bars switches.
 - [boingusoalgo](https://github.com/boingusoalgo/inFAMOUSreborn-oalgo), who found how to widen the game's camera and wrote the placing of
   the HUD on ultrawide screens (MIT, in `ps3recomp/libs/video`).
+- [Intel XeSS](https://github.com/intel/xess): optional upscaler, loaded from `xess-sdk/bin/libxess.dll` (Intel Simplified Software License; not part of this repository).
 - [Kim2091](https://openmodeldb.info/models/4x-PBRify-UpscalerV4): the PBRify V4 model that `make-hd-textures.ps1` uses (CC0).
 - [alicezuberg930](https://github.com/alicezuberg930), for finding and fixing the cause of a "device lost" black screen (#100).
 - [ps3recomp](https://github.com/sp00nznet/ps3recomp) by sp00nznet and

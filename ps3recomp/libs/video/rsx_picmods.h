@@ -22,7 +22,7 @@ static const PmKnown s_pm_known[] = {
 #include "rsx_picmods_known.h"
 };
 static int s_pm_nknown = (int)(sizeof s_pm_known / sizeof s_pm_known[0]);
-typedef struct { char name[96], key[72], dir[MAX_PATH * 2]; volatile LONG on; int total, found, other; } PmUnit;   /* other: for a pack we do not have */
+typedef struct { char name[96], key[72], dir[MAX_PATH * 2]; volatile LONG on; int total, found, other;  int hd; } PmUnit;   /* other: for a pack we do not have */
 typedef struct { int unit, how, next; u32 place, w, h, fmt, nlev, csum, ours; u64 fnv; float score; char pack[40]; u8* px; u32 lofs[14]; } PmPic;   /* how: 0 none, 1 by hand, 2 known, 3 likeness */
 static PmUnit s_pm_unit[PM_UNITS]; static int s_pm_nunit = 0;
 static PmPic* s_pm_pic = NULL; static int s_pm_npic = 0;
@@ -31,7 +31,7 @@ static int* volatile s_pm_tab = NULL;     /* checksum -> first picture + 1; set 
 static u32 s_pm_mask = 0;
 static u64 s_pm_sig = 0xCBF29CE484222325ULL;   /* names, sizes and dates of the mods' files */
 static char s_pm_root[3][MAX_PATH * 2]; static int s_pm_nroot = 0;
-static int hd_open(int unit, const char* dir); static void hd_ready(void);   /* rsx_hdpack.h */
+static int hd_open(int unit, const char* dir); static int hd_shared(int a, int b); static void hd_ready(void);   /* rsx_hdpack.h */
 static u8* prep_read_pack(const char* name, u32* len);   /* rsx_pso_prep.h */
 
 static u32 pm_lev(u32 v, u32 l) { v >>= l; return v ? v : 1u; }
@@ -287,7 +287,8 @@ static void pm_unit_add(const char* dir, const char* mod, const char* moddir)
         break; }
     const char* e = getenv(u->key); u->on = !(e && *e == '0');
     char t[MAX_PATH * 2 + 32]; snprintf(t, sizeof t, "%s\\texture_patches", dir); pm_files(s_pm_nunit, t, NULL, 3);
-    const int hd = hd_open(s_pm_nunit, dir); u->total += hd; u->found += hd;
+    const int hd = hd_open(s_pm_nunit, dir); u->total += hd; u->found += hd; u->hd = hd;
+    if (hd && !(e && *e)) for (int i = 0; i < s_pm_nunit; i++) if (s_pm_unit[i].on && hd_shared(i, s_pm_nunit)) u->on = 0;   /* the same pictures in two sizes: the first one starts */
     if (u->total) s_pm_nunit++;
 }
 static void pm_find(const char* dir, const char* mod, const char* moddir, int deep)
@@ -378,7 +379,13 @@ static inline u32 pm_key(int i) { return 0x504D0001u + (u32)i * 2654435761u; }
 int rsx_pm_count(void) { pm_start(); return s_pm_nunit; }
 const char* rsx_pm_name(int i) { return s_pm_unit[i].name; }
 const char* rsx_pm_envkey(int i) { return s_pm_unit[i].key; }
-void rsx_pm_set(int i, int on) { if (i >= 0 && i < s_pm_nunit) s_pm_unit[i].on = on; }
+int rsx_pm_on(int i) { return i >= 0 && i < s_pm_nunit && s_pm_unit[i].on; }
+void rsx_pm_set(int i, int on)
+{
+    if (i < 0 || i >= s_pm_nunit) return;
+    s_pm_unit[i].on = on;
+    if (on && s_pm_unit[i].hd) for (int k = 0; k < s_pm_nunit; k++) if (k != i && s_pm_unit[k].on && hd_shared(i, k)) s_pm_unit[k].on = 0;
+}
 const char* rsx_pm_above(int i, int* n)   /* how many of its pictures an upper mod that is on replaces, and the first such mod */
 {
     const char* who = NULL; *n = 0; if (!s_pm_tab) return NULL;

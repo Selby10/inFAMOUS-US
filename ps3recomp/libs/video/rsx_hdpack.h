@@ -42,6 +42,15 @@ static int hd_open(int unit, const char* dir)   /* number of pictures, 0 = none 
     if (!ok) UnmapViewOfFile(v);
     return ok;
 }
+static int hd_shared(int a, int b)   /* at least half of the smaller of two packs is in both */
+{
+    int na = 0, nb = 0, both = 0; for (int i = 0; i < s_hd_n; i++) { na += s_hd[i].unit == a; nb += s_hd[i].unit == b; }
+    if (!na || !nb) return 0;
+    const int few = na < nb ? a : b, other = few == a ? b : a, n = na < nb ? na : nb, step = n > 256 ? n / 256 : 1; int seen = 0, at = 0;
+    for (int i = 0; i < s_hd_n; i++) if (s_hd[i].unit == few && at++ % step == 0) { seen++;
+        for (int k = 0; k < s_hd_n; k++) if (s_hd[k].unit == other && s_hd[k].e->csum == s_hd[i].e->csum && s_hd[k].e->fnv == s_hd[i].e->fnv) { both++; break; } }
+    return both * 2 >= seen;
+}
 static DWORD WINAPI hd_thread(LPVOID a)   /* brings the pages of asked-for pictures into memory */
 {
     (void)a; SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); int r = 0, shown = 0; u64 sent = 0, total = 0; u32 fr = 0;

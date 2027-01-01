@@ -1189,11 +1189,12 @@ void fov_refresh(uint32_t cam)
  * with nothing pressed meanwhile (cellPad.c) and keeps his health. */
 struct ps3_freecam_in { float mx, my, mz, lx, ly, px, py, speed, zoom, roll; unsigned pressed, held; };   /* move right / ahead / up, look right / up (-1..1), mouse counts, zoom steps, tilt; the same in cellPad.c */
 enum { FCK_TOGGLE = 1, FCK_FREEZE = 2, FCK_NEXT = 4, FCK_PREV = 8, FCK_MORE = 16, FCK_LESS = 32, FCK_FRAME = 64, FCK_VIGNETTE = 128,
-       FCK_COLE = 256, FCK_SHOT = 512, FCK_RESET = 1024, FCK_PANEL = 2048, FCK_LEAVE = 4096 };   /* cellPad.c */
+       FCK_COLE = 256, FCK_SHOT = 512, FCK_RESET = 1024, FCK_PANEL = 2048, FCK_LEAVE = 4096, FCK_CHANGE = 8192 };   /* cellPad.c */
 /* rsx_photo.h: looks, frames, saving; rsx_ui_overlay.c: the panel */
 extern "C" volatile int g_photo_look, g_photo_amount, g_photo_frame, g_photo_vignette; extern "C" volatile long g_photo_shot;
 extern "C" volatile int g_photo_item; enum { PHI_FILTER, PHI_STRENGTH, PHI_FRAME, PHI_VIGNETTE, PHI_ZOOM, PHI_TILT, PHI_TIME, PHI_COLE, PHI_N };   /* the panel, left to right; rsx_ui_overlay.c */
-extern "C" volatile int g_photo_tilt;
+extern "C" __declspec(dllimport) unsigned long long __stdcall GetTickCount64(void);
+extern "C" volatile int g_photo_tilt; extern "C" volatile unsigned long long g_photo_req_ms;
 extern "C" const int k_photo_looks_n, k_photo_frames_n;
 extern "C" volatile int g_photo_panel, g_photo_frozen, g_photo_zoom, g_photo_cole;
 extern "C" void ps3_pad_freecam(ps3_freecam_in* o);
@@ -1304,6 +1305,9 @@ void fc_frame(uint32_t cam)
     if (cam != s_fov_cam || !fov_obj(cam)) return;
     ps3_freecam_in in; ps3_pad_freecam(&in); s_fc.seen = now_ms();
     if (s_fc.cam && (in.pressed & FCK_LEAVE)) { fc_stop(cam); return; }
+    if (g_photo_req_ms && (!g_uiov_paused_fn || !g_uiov_paused_fn())) {   /* from Settings, once the pause menu is gone */
+        const bool fresh = GetTickCount64() - g_photo_req_ms < 8000; if (GetTickCount64() - g_photo_req_ms > 300) { g_photo_req_ms = 0; if (fresh && !s_fc.cam) { fc_start(cam); return; } }
+    }
     if ((g_fc_req.exchange(0) + (in.pressed & FCK_TOGGLE ? 1 : 0)) & 1) { if (s_fc.cam) { fc_stop(cam); return; } if (!g_uiov_paused_fn || !g_uiov_paused_fn()) fc_start(cam); return; }
     if (!s_fc.cam) return;
     if (cam != s_fc.cam) { fc_stop(0); return; }   /* another camera: a new area or save was loaded */
@@ -1318,6 +1322,16 @@ void fc_frame(uint32_t cam)
     case PHI_STRENGTH: g_photo_amount = std::max(0, std::min(100, g_photo_amount + 5 * step)); break;
     case PHI_FRAME:    g_photo_frame = (g_photo_frame + k_photo_frames_n + step) % k_photo_frames_n; break;
     case PHI_VIGNETTE: g_photo_vignette = (g_photo_vignette + 3 + step) % 3; break;
+    case PHI_TIME:     k ^= FCK_FREEZE; break;
+    case PHI_COLE:     k ^= FCK_COLE; break;
+    }
+    if (k & FCK_CHANGE) switch (g_photo_item) {   /* one key for everything: the next one, or back to normal */
+    case PHI_FILTER:   g_photo_look = (g_photo_look + 1) % k_photo_looks_n; break;
+    case PHI_STRENGTH: g_photo_amount = g_photo_amount >= 100 ? 25 : std::min(100, g_photo_amount / 25 * 25 + 25); break;
+    case PHI_FRAME:    g_photo_frame = (g_photo_frame + 1) % k_photo_frames_n; break;
+    case PHI_VIGNETTE: g_photo_vignette = (g_photo_vignette + 1) % 3; break;
+    case PHI_ZOOM:     s_fc.zoom = 1.0f; break;
+    case PHI_TILT:     s_fc.roll = 0.0f; break;
     case PHI_TIME:     k ^= FCK_FREEZE; break;
     case PHI_COLE:     k ^= FCK_COLE; break;
     }

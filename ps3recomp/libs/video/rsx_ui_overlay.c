@@ -646,6 +646,7 @@ int (*volatile g_uiov_paused_fn)(void) = 0;
 volatile unsigned long long g_pause_menu_built_ms = 0;   /* infamous-recomp/stubs.cpp: last time the pause menu was built */
 /* v195: set by the native pause-menu entries (stubs.cpp, script natives on the PPU thread): 1 = Settings, 2 = Quit Game */
 volatile int g_uiov_request = 0;
+volatile unsigned long long g_photo_req_ms = 0;   /* Settings > General > Photo Mode: cellPad.c leaves the pause menu, trainer.cpp starts it */
 /* v243K: val/name 8 -> 12 (Language has 12 choices) */
 /* local: 16 -> 24 (the stick rows have 21 steps) */
 #define MI_MAXV 24
@@ -665,18 +666,11 @@ static MItem s_mi[] = {
     { "UW_HUD",          "HUD Position",       0, 3, { "1", "2", "0" }, { "Centred", "Screen Edges", "Stretched" } },
     /* v243K (from PR #25): DLSS / FSR upscaling and FSR frame generation -- rows exist only in a build made with the
      * NVIDIA DLSS SDK (PS3RECOMP_NGX) and/or the AMD FSR SDK (PS3RECOMP_FFX); rsx_dlss.cpp reads UPSCALER / FSR_FG. */
-#if defined(PS3RECOMP_NGX) && defined(PS3RECOMP_FFX)
-    { "UPSCALER",        "Upscaling",          0, 13, { "off", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "fsr_native", "fsr_quality", "fsr_balanced", "fsr_performance", "fsr1_ultra", "fsr1_quality", "fsr1_balanced", "fsr1_performance" },
-                                                     { "Off", "NVIDIA DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "FSR Native AA", "FSR Quality", "FSR Balanced", "FSR Performance", "FSR 1.0 Ultra Quality", "FSR 1.0 Quality", "FSR 1.0 Balanced", "FSR 1.0 Performance" } },
-#elif defined(PS3RECOMP_NGX)
-    { "UPSCALER",        "Upscaling",          0, 9, { "off", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "fsr1_ultra", "fsr1_quality", "fsr1_balanced", "fsr1_performance" },
-                                                     { "Off", "NVIDIA DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "FSR 1.0 Ultra Quality", "FSR 1.0 Quality", "FSR 1.0 Balanced", "FSR 1.0 Performance" } },
-#elif defined(PS3RECOMP_FFX)
-    { "UPSCALER",        "Upscaling",          0, 9, { "off", "fsr_native", "fsr_quality", "fsr_balanced", "fsr_performance", "fsr1_ultra", "fsr1_quality", "fsr1_balanced", "fsr1_performance" },
-                                                     { "Off", "FSR Native AA", "FSR Quality", "FSR Balanced", "FSR Performance", "FSR 1.0 Ultra Quality", "FSR 1.0 Quality", "FSR 1.0 Balanced", "FSR 1.0 Performance" } },
-#elif defined(PS3RECOMP_DLSS)   /* FSR 1.0 needs no SDK */
-    { "UPSCALER",        "Upscaling",          0, 5, { "off", "fsr1_ultra", "fsr1_quality", "fsr1_balanced", "fsr1_performance" },
-                                                     { "Off", "FSR 1.0 Ultra Quality", "FSR 1.0 Quality", "FSR 1.0 Balanced", "FSR 1.0 Performance" } },
+#ifdef PS3RECOMP_DLSS   /* all there are; menu_init leaves out what this PC cannot use (ups_rows) */
+    { "UPSCALER",        "Upscaling",          0, 18, { "off", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "fsr_native", "fsr_quality", "fsr_balanced", "fsr_performance",
+                                                       "xess_native", "xess_ultra", "xess_quality", "xess_balanced", "xess_performance", "fsr1_ultra", "fsr1_quality", "fsr1_balanced", "fsr1_performance" },
+                                                     { "Off", "NVIDIA DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "FSR Native AA", "FSR Quality", "FSR Balanced", "FSR Performance",
+                                                       "XeSS Native AA", "XeSS Ultra Quality", "XeSS Quality", "XeSS Balanced", "XeSS Performance", "FSR 1.0 Ultra Quality", "FSR 1.0 Quality", "FSR 1.0 Balanced", "FSR 1.0 Performance" } },
 #endif
 #ifdef PS3RECOMP_FFX_FG   /* not in a normal build: PS3RECOMP_FSR_FG in CMakeLists.txt */
     { "FSR_FG",          "Frame Generation",   0, 2, { "0", "1" }, { "Off", "On (FSR)" } },
@@ -754,8 +748,9 @@ static MItem s_mi[] = {
 #define MOD_VIS 13                /* rows of the Mods tab on screen; more of them scroll */
 #define MOD_0 (MI_N - MOD_N)      /* first row of the Mods tab */
 int rsx_pm_count(void); const char* rsx_pm_name(int i); const char* rsx_pm_envkey(int i); void rsx_pm_set(int i, int on);
+int rsx_pm_on(int i);
 int rsx_pm_info(int i, int* total, int* found, int* other); const char* rsx_pm_above(int i, int* n);
-enum { MR_RESET = MI_N, MR_RESTART = MI_N + 1, MR_RESUME = MI_N + 2, MR_QUIT = MI_N + 3, MR_N = MI_N + 4 };   /* local: + Reset to Defaults, Restart Game (only when a setting waits for it) */
+enum { MR_RESET = MI_N, MR_RESTART = MI_N + 1, MR_RESUME = MI_N + 2, MR_QUIT = MI_N + 3, MR_PHOTO = MI_N + 4, MR_N = MI_N + 5 };   /* local: + Reset to Defaults, Restart Game (only when a setting waits for it) */
 static int s_menu_inited, s_menu_sel, s_menu_confirm, s_menu_csel, s_restart_note;
 static ULONGLONG s_menu_t_open;
 static unsigned s_menu_prev;
@@ -799,7 +794,7 @@ static const char* mi_help(int i)
         { "RES_SCALE",       "Output size of the picture. Costs GPU time only." },
         { "ASPECT_RATIO",    "The shape of your screen. Wider shows more at the sides, 16:10 and higher more above and below. On a screen of another shape you get black bars." },
         { "UW_HUD",          "Where health, map and texts go when Aspect Ratio is not 16:9." },
-        { "UPSCALER",        "Renders smaller and rebuilds the full picture. DLAA, Native AA and DLSS / FSR also smooth edges." },
+        { "UPSCALER",        "Renders smaller and rebuilds the full picture. DLAA, Native AA, DLSS, FSR and XeSS also smooth edges. Only what your graphics card can use is listed." },
         { "PRESENT_VSYNC",   "Waits for the screen: no torn pictures, but never faster than its refresh rate." },
         { "BACK_BUFFERS",    "Double can be a little more responsive with VSync on; triple is usually smoother." },
         { "UI_FPS_CAP",      "Highest frame rate. A limit saves power and heat." },
@@ -807,7 +802,7 @@ static const char* mi_help(int i)
         { "FIELD_OF_VIEW",   "How much you see around Cole while you play and aim. Cutscenes keep their own. Wider costs a little CPU and GPU time." },
         { "LOW_LATENCY",     "Starts each frame as late as possible, so the picture follows the controller sooner. Helps most without a frame rate limit when the GPU is the bottleneck." },
         { "MEM_FULL",        "As Needed takes memory when a scene needs it; the first time in a heavy place that can stutter for a moment. Reserved takes enough for the heaviest places at once and keeps it." },
-        { "FSR_FG",          "AMD frame generation: one made-up frame between two real ones. Needs DLSS or FSR (not FSR 1.0) chosen under Upscaling." },
+        { "FSR_FG",          "AMD frame generation: one made-up frame between two real ones. Needs DLSS, FSR or XeSS (not FSR 1.0) chosen under Upscaling." },
         { "SHADOWS",         "Off puts everything in full light. Only for comparing or very weak GPUs." },
         { "SHADOW_RES",      "Finer shadows: thin things like power lines keep theirs. Costs GPU time." },
         { "SHADOW_DIST",     "Sharper shadows reach further out. The nearer ones get coarser by the same factor, so raise Shadow Quality too. Costs CPU time." },
@@ -860,12 +855,13 @@ static const char* mi_shown(int i)
     if (m->cur != 0 || !(a = rsx_pi_auto())) return m->name[m->cur];
     snprintf(t, sizeof t, "Automatic (%s)", a); return t;
 }
-static int mi_slider(int i) { return i < MI_N && s_mi[i].n >= 11 && strcmp(s_mi[i].key, "UI_FPS_CAP"); }
+static int mi_slider(int i) { return i < MI_N && s_mi[i].n >= 11 && strcmp(s_mi[i].key, "UI_FPS_CAP") && strcmp(s_mi[i].key, "UPSCALER") && strcmp(s_mi[i].key, "PS3_LANG"); }   /* lists of words are no sliders */
 /* the rows of the current tab: its settings, then Reset to Defaults, Back and Quit Game */
 static int menu_rows(int* out)
 {
     int n = 0;
     for (int i = 0; i < MI_N; i++) if (mi_tab(i) == s_menu_tab) out[n++] = i;
+    if (s_menu_tab == TAB_GENERAL) out[n++] = MR_PHOTO;
     out[n++] = MR_RESET; if (restart_due()) out[n++] = MR_RESTART; out[n++] = MR_RESUME; out[n++] = MR_QUIT;
     return n;
 }
@@ -888,7 +884,9 @@ static void menu_apply(int i, HWND hwnd)
     const MItem* m = &s_mi[i]; const char* v = m->val[m->cur];
     if (!*m->key) return;
     _putenv_s(m->key, v);
-    if (i >= MOD_0) { rsx_pm_set(i - MOD_0, atoi(v)); return; }
+    if (i >= MOD_0) { rsx_pm_set(i - MOD_0, atoi(v));   /* an HD pack switches another one of the same pictures off: show that */
+        for (int k = 0, n = rsx_pm_count(); k < n && k < MOD_N; k++) { const int c = mi_match(&s_mi[MOD_0 + k], rsx_pm_on(k) ? "1" : "0"); if (c >= 0 && (k < i - MOD_0 || s_menu_inited > 1)) s_mi[MOD_0 + k].cur = c; }
+        return; }
     if (!strcmp(m->key, "FULLSCREEN")) {
         /* local: never for the hidden bench window (PS3_WINDOW_HIDDEN): F11 shows the window */
         const char* hid = getenv("PS3_WINDOW_HIDDEN");
@@ -957,9 +955,25 @@ static int mi_default(int i)   /* the built-in default's index */
     if (!strcmp(k, "LOD_CLASS_SCALE")) return 2;   /* 1.5x, as the launcher sets it */
     return 0;
 }
+#ifdef PS3RECOMP_DLSS
+static void ups_rows(void)   /* only what can work here: DLSS on NVIDIA cards, XeSS when its file is there */
+{
+    extern int rsx_dlss_kinds(void); const int k = rsx_dlss_kinds();
+    for (int i = 0; i < MI_N; i++) if (!strcmp(s_mi[i].key, "UPSCALER")) {
+        MItem* const m = &s_mi[i]; int n = 0;
+        for (int v = 0; v < m->n; v++) { const char* const a = m->val[v];
+            if ((!strncmp(a, "dl", 2) && !(k & 1)) || (!strncmp(a, "fsr_", 4) && !(k & 2)) || (!strncmp(a, "xess", 4) && !(k & 4))) continue;
+            m->val[n] = a; m->name[n++] = m->name[v]; }
+        m->n = n; fprintf(stderr, "[settings] upscalers here:%s%s%s FSR 1.0\n", k & 1 ? " DLSS" : "", k & 2 ? " FSR" : "", k & 4 ? " XeSS" : "");
+    }
+}
+#endif
 static void menu_init(HWND hwnd)
 {
     s_menu_inited = 1;
+#ifdef PS3RECOMP_DLSS
+    ups_rows();
+#endif
     for (int i = 0, n = rsx_pm_count(); i < n && i < MOD_N; i++) { s_mi[MOD_0 + i].key = rsx_pm_envkey(i); s_mi[MOD_0 + i].label = rsx_pm_name(i); }
     for (int i = 0; i < MI_N; i++) {
         MItem* m = &s_mi[i];
@@ -967,6 +981,7 @@ static void menu_init(HWND hwnd)
         const char* const ev = getenv(m->key);
         int k = mi_match(m, ev);
         s_mi_own[i] = k < 0 && ((ev && *ev) || mi_live_gfx(m->key) || mi_tab(i) == TAB_GRAPHICS);   /* also: not set at all -- the graphics start as they are */
+        if (i >= MOD_0 && !(ev && *ev)) k = mi_match(m, rsx_pm_on(i - MOD_0) ? "1" : "0");   /* of several HD packs only one starts switched on */
         if (k < 0) k = mi_default(i);   /* not set: show the built-in default */
         m->cur = m->saved = s_mi_start[i] = k;
     }
@@ -975,6 +990,7 @@ static void menu_init(HWND hwnd)
       if (f) { fclose(f);
           for (int i = 0; i < MI_N; i++) if (!s_mi[i].restart && !(s_mi_own[i] && (mi_live_gfx(s_mi[i].key) || mi_tab(i) == TAB_GRAPHICS))) menu_apply(i, hwnd); }
       else for (int i = 0; i < MI_N; i++) if (!strcmp(s_mi[i].key, "FULLSCREEN")) menu_apply(i, hwnd); }   /* local: the default applies too */
+    s_menu_inited = 2;
 }
 /* The panel's place: 0 = centre (over a darkened picture), 1 = left, the picture beside it untouched. Graphics settings are
  * chosen by eye, so their tab slides to the left; opened with F12 during play the whole menu stays there. */
@@ -1154,6 +1170,7 @@ static int menu_tick(HWND hwnd, unsigned bbw, unsigned bbh)
             if ((dn & IN_OK) && !mi_slider(s_menu_sel)) menu_change(s_menu_sel, +1, hwnd);
         } else if (dn & IN_OK) {
             if (s_menu_sel == MR_RESET) menu_reset_tab(hwnd);
+            if (s_menu_sel == MR_PHOTO) { g_photo_req_ms = GetTickCount64(); menu_close(); return 0; }
             if (s_menu_sel == MR_RESUME) { menu_close(); return 0; }
             if (s_menu_sel == MR_QUIT || s_menu_sel == MR_RESTART) { s_menu_confirm = s_menu_sel == MR_RESTART ? 2 : 1; s_menu_csel = s_menu_confirm == 2 ? 0 : 1; }
         }
@@ -1186,6 +1203,7 @@ static int menu_tick(HWND hwnd, unsigned bbw, unsigned bbh)
               }
               else if (lb && !lb_was) { if (r < MI_N) menu_change(r, +1, hwnd);
                                    else if (r == MR_RESET) menu_reset_tab(hwnd);
+                                   else if (r == MR_PHOTO) { s_last = pt; lb_was = lb; g_photo_req_ms = GetTickCount64(); menu_close(); return 0; }
                                    else if (r == MR_RESUME) { s_last = pt; lb_was = lb; menu_close(); return 0; }
                                    else { s_menu_confirm = r == MR_RESTART ? 2 : 1; s_menu_csel = s_menu_confirm == 2 ? 0 : 1; } }
               if (rb && !rb_was && r < MI_N) menu_change(r, -1, hwnd);
@@ -1217,20 +1235,18 @@ static void build_photo(void)
     char v[N][40]; static const char* const vg[] = { "Off", "Soft", "Strong" };
     snprintf(v[0], 40, "%s", k_photo_looks[g_photo_look]); if (g_photo_look) snprintf(v[1], 40, "%d%%", g_photo_amount); else snprintf(v[1], 40, "-");
     snprintf(v[2], 40, "%s", k_photo_frames[g_photo_frame]); snprintf(v[3], 40, "%s", vg[g_photo_vignette]); snprintf(v[4], 40, "%.1fx", g_photo_zoom * 0.01); snprintf(v[5], 40, "%d deg", g_photo_tilt);
-    snprintf(v[6], 40, "%s", g_photo_frozen ? "Stopped" : "Running"); snprintf(v[7], 40, "%s", g_photo_cole ? "Hidden" : "Shown");
+    snprintf(v[6], 40, "%s", g_photo_frozen ? "Frozen" : "Running"); snprintf(v[7], 40, "%s", g_photo_cole ? "Hidden" : "Shown");
     static const char* const nm[N] = { "Filter", "Filter Strength", "Frame", "Vignette", "Zoom", "Tilt", "Time", "Cole" };
-    static const char* const kk[N] = { "", "", "B", "V", "Wheel", "Z / X", "P", "H" };   /* the keys that go there directly */
-    static const char* const kp[N] = { "", "", "Select", "", "", "", "Square", "" };
     static const float wd[N] = { 1.25f, 1.2f, 1.15f, 0.9f, 0.9f, 0.8f, 0.9f, 0.8f };
     const float m = s_vw * 0.03f; float sum = 0.0f, x = m; for (int i = 0; i < N; i++) sum += wd[i];
-    for (int i = 0; i < N; i++) { const char* const k = pad ? kp[i] : kk[i]; const float cw = (s_vw - 2.0f * m) * wd[i] / sum; const int on = i == g_photo_item;
+    for (int i = 0; i < N; i++) { const float cw = (s_vw - 2.0f * m) * wd[i] / sum; const int on = i == g_photo_item;
         if (on) { float hl[4]; rgba(hl, BLUE[0], BLUE[1], BLUE[2], 0.20f); rect(x - 10.0f, y + 4.0f, x + cw - 14.0f, y + 53.0f, hl, hl, 0); rect(x - 10.0f, y + 51.0f, x + cw - 14.0f, y + 53.0f, bl, bl, 0); }
-        text_draw(nm[i], (int)strlen(nm[i]), x, y + 8.0f, 13.0f, on ? wt : gr); if (*k) text_draw(k, (int)strlen(k), x + text_width(nm[i], (int)strlen(nm[i]), 13.0f) + 8.0f, y + 8.0f, 13.0f, bl);
+        text_draw(nm[i], (int)strlen(nm[i]), x, y + 8.0f, 13.0f, on ? wt : gr);
         text_draw(v[i], (int)strlen(v[i]), x, y + 24.0f, 19.0f, on ? bl : wt); x += cw; }
-    char pick[160]; snprintf(pick, sizeof pick, pad ? "D-pad Left / Right: choose     D-pad Up / Down: change %s" : "Left / Right arrows: choose     Up / Down arrows: change %s", nm[g_photo_item & 7]);
+    char pick[160]; snprintf(pick, sizeof pick, pad ? "D-pad Left / Right: Choose     D-pad Up / Down or Square: Change %s" : "Left / Right Arrows: Choose     Up / Down Arrows or Space: Change %s", nm[g_photo_item & 7]);
     const float pw = text_width(pick, (int)strlen(pick), 15.0f); text_draw(pick, (int)strlen(pick), (s_vw - pw) * 0.5f, y - 22.0f, 15.0f, wt);
-    const char* const h = pad ? "Cross take picture    Sticks move and look    L1 / R1 down, up    L2 / R2 slow, fast    Triangle hide this    Circle leave"
-                              : "Enter take picture    W A S D move    Q / E down, up    Shift / Ctrl fast, slow    R reset    Tab hide this    F2 or Esc leave";
+    const char* const h = pad ? "Cross: Take Photo     Sticks: Move and Look     L1 / R1: Down, Up     L2 / R2: Slow, Fast     Triangle: Hide Panel     Circle: Leave"
+                              : "Enter: Take Photo     W A S D: Move     Q / E: Down, Up     Shift / Ctrl: Fast, Slow     Wheel: Zoom     Z / X: Tilt     R: Reset     Tab: Hide Panel     Esc: Leave";
     text_draw(h, (int)strlen(h), (s_vw - text_width(h, (int)strlen(h), 14.0f)) * 0.5f, y + 63.0f, 14.0f, gr);
 }
 /* v238 PAUSE WATERMARK: faint centred title in the pause screen's empty top black bar (the game draws nothing there).
@@ -1371,7 +1387,7 @@ static void build_menu(void)
             value_draw(s_mi_own[r] && getenv(m->key) && *getenv(m->key) ? getenv(m->key) : vn, x1, y, lsz, on, on ? wt : gr);
             }
         } else {
-            const char* t = r == MR_RESET ? "Reset to Defaults" : r == MR_RESTART ? "Restart Game" : r == MR_RESUME ? "Back" : "Quit Game";
+            const char* t = r == MR_RESET ? "Reset to Defaults" : r == MR_RESTART ? "Restart Game" : r == MR_PHOTO ? "Photo Mode / Free Camera (F2)" : r == MR_RESUME ? "Back" : "Quit Game";
             text_draw(t, (int)strlen(t), x0, y, lsz, col);
         }
         y += rh;
@@ -1381,7 +1397,8 @@ static void build_menu(void)
     if (*foot) text_draw(foot, (int)strlen(foot), cx - text_width(foot, (int)strlen(foot), fsz) * 0.5f, bot - mix(34.0f, 26.0f, sl), fsz, gr);
     int tab_rs = 0; for (int i = 0; i < MI_N; i++) if (mi_tab(i) == s_menu_tab && mi_restart(i)) tab_rs = 1;   /* local: tabs */
     const int note = s_restart_note && tab_rs;
-    if (note) { const char* n = "The new language needs a restart: choose Restart Game.";
+    if (note) { char n[128]; const char* who = ""; int many = 0; for (int i = 0; i < MOD_0; i++) if (mi_restart(i) && s_mi[i].cur != s_mi_start[i]) { if (!many++) who = s_mi[i].label; }
+        if (many == 1) snprintf(n, sizeof n, "%s changes after a restart: choose Restart Game.", who); else snprintf(n, sizeof n, "These changes need a restart: choose Restart Game.");
         float y2[4]; rgba(y2, 1.0f, 0.82f, 0.35f, 1); text_draw(n, (int)strlen(n), cx - text_width(n, (int)strlen(n), fsz) * 0.5f, bot - mix(62.0f, 48.0f, sl), fsz, y2); }
     if (sl > 0.5f && !s_menu_confirm && !(note && s_menu_sel < MI_N && mi_restart(s_menu_sel))) {   /* what the selected setting does */
         const char* t = mi_help(s_menu_sel); float hc[4]; rgba(hc, 0.85f, 0.88f, 0.92f, (sl - 0.5f) * 2.0f);
