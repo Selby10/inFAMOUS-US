@@ -92,8 +92,12 @@ def match(im, orig):   # returns the picture with the original's brightness and 
     import numpy as np
     big = orig.resize(im.size, Image.Resampling.LANCZOS)
     u, o = np.asarray(im, np.float32), np.asarray(big, np.float32); r = max(2, min(im.size) // 128); k = max(1, r // 2)   # what is left after that blur is the same at a k-th of the size
-    small = lambda a: a[..., :3].reshape(a.shape[0] // k, k, a.shape[1] // k, k, 3).mean((1, 3))
-    off = blur(small(o) - small(u), r / k); seen = o[..., 3] > 8
+    wt = o[..., 3:] / 255 + 0.02; oc = o[..., :3]   # see-through places hardly count: their hidden colour (often black) must not darken hair, leaves and decals
+    if orig.getextrema()[3][0] < 255:
+        q = np.asarray(orig, np.float32); qw = q[..., 3:] / 255 + 0.02; up = lambda c: np.asarray(Image.fromarray(c).resize(im.size, Image.Resampling.BICUBIC))
+        d = np.maximum(up(qw[..., 0]), 0.01); oc = np.clip(np.dstack([up(q[..., c] * qw[..., 0]) / d for c in range(3)]), 0, 255)
+    small = lambda a: a.reshape(a.shape[0] // k, k, a.shape[1] // k, k, a.shape[2]).mean((1, 3))
+    off = blur(small((oc - u[..., :3]) * wt), r / k) / np.maximum(blur(small(wt), r / k), 1e-3); seen = o[..., 3] > 8
     if k > 1:   # back to size, one pixel of the other side around it so that the edges still meet
         q = np.pad(off, ((2, 2), (2, 2), (0, 0)), 'wrap').astype(np.float32)
         off = np.dstack([np.asarray(Image.fromarray(q[..., c]).resize((q.shape[1] * k, q.shape[0] * k), Image.Resampling.BICUBIC)) for c in range(3)])[2 * k:-2 * k, 2 * k:-2 * k]
