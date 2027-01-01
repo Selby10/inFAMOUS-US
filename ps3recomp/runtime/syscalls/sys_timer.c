@@ -100,6 +100,59 @@ static void write_be64(uint32_t addr, uint64_t val)
     *p = val;
 }
 
+#ifdef _WIN32
+static void host_timer_wait(uint64_t usec)
+{
+    /* v59: one HIGH-RESOLUTION waitable timer per thread (Win10 1803+), created once.
+     * The old code created a plain timer per call: ~1-2 ms granularity, so the game's
+     * audio driver (brbDriver polls with usleep(1000) ~800x/s) and every other 1 ms
+     * poller slept up to twice as long as asked -- late audio blocks = stutter. */
+    static __declspec(thread) HANDLE t_timer = NULL;
+    static __declspec(thread) int t_timer_tried = 0;
+    if (!t_timer_tried) {
+        t_timer_tried = 1;
+        t_timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/,
+                                         0x1F0003 /*TIMER_ALL_ACCESS*/);
+        if (!t_timer) t_timer = CreateWaitableTimerW(NULL, TRUE, NULL);
+    }
+    if (t_timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -((LONGLONG)usec * 10); /* 100ns units, negative = relative */
+        SetWaitableTimer(t_timer, &due, 0, NULL, NULL, FALSE);
+        WaitForSingleObject(t_timer, INFINITE);
+    } else {
+        Sleep((DWORD)(usec / 1000));
+    }
+}
+
+/* POLL_SLEEP (default 1; 0 = old): sleeps under 1 ms were a busy loop for every guest thread. That is right for the main
+ * thread's few-microsecond polls, but the game's helper threads poll for much longer: the speech and music stream
+ * threads ask for 200 us between looks while a file read is under way, and a file thread asks for 1 us. They kept whole
+ * CPUs busy, the stream threads at the highest priority of all, so on a PC with 4 hardware threads the file threads they
+ * were waiting for did not get to run: sound came late and speech repeated itself. Now a helper thread that sleeps
+ * more than 50 us, or that has been polling without a break for POLL_SPIN_US, really sleeps (about 0.5 ms). */
+#define POLL_SPIN_US 200
+static int poll_sleep(uint64_t usec, int main_thread)
+{
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("POLL_SLEEP"); on = (e && *e == '0') ? 0 : 1; }
+    if (!on || main_thread) return 0;
+    if (usec <= 50) {
+        static __declspec(thread) LONGLONG t_first, t_last;
+        LARGE_INTEGER q; QueryPerformanceCounter(&q);
+        const LONGLONG us = s_qpc_freq.QuadPart / 1000000 > 0 ? s_qpc_freq.QuadPart / 1000000 : 1;
+        if (q.QuadPart - t_last > 100 * us) t_first = q.QuadPart;   /* did something else in between: a new wait */
+        t_last = q.QuadPart;
+        if (q.QuadPart - t_first < POLL_SPIN_US * us) return 0;
+        host_timer_wait(500);
+        QueryPerformanceCounter(&q); t_last = q.QuadPart;
+        return 1;
+    }
+    host_timer_wait(usec);
+    return 1;
+}
+#endif
+
 /* ---------------------------------------------------------------------------
  * sys_timer_usleep
  *
@@ -308,26 +361,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
 #ifdef _WIN32
     /* Use high-resolution sleep via waitable timer for better precision */
     if (usec >= 1000 || capped) {
-        /* v59: one HIGH-RESOLUTION waitable timer per thread (Win10 1803+), created once.
-         * The old code created a plain timer per call: ~1-2 ms granularity, so the game's
-         * audio driver (brbDriver polls with usleep(1000) ~800x/s) and every other 1 ms
-         * poller slept up to twice as long as asked -- late audio blocks = stutter. */
-        static __declspec(thread) HANDLE t_timer = NULL;
-        static __declspec(thread) int t_timer_tried = 0;
-        if (!t_timer_tried) {
-            t_timer_tried = 1;
-            t_timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /*CREATE_WAITABLE_TIMER_HIGH_RESOLUTION*/,
-                                             0x1F0003 /*TIMER_ALL_ACCESS*/);
-            if (!t_timer) t_timer = CreateWaitableTimerW(NULL, TRUE, NULL);
-        }
-        if (t_timer) {
-            LARGE_INTEGER due;
-            due.QuadPart = -((LONGLONG)usec * 10); /* 100ns units, negative = relative */
-            SetWaitableTimer(t_timer, &due, 0, NULL, NULL, FALSE);
-            WaitForSingleObject(t_timer, INFINITE);
-        } else {
-            Sleep((DWORD)(usec / 1000));
-        }
+        host_timer_wait(usec);
     } else if (usec > 0) {
         /* Sub-millisecond sleep. Sleep()/waitable timers round up to the
          * ~0.5-1 ms scheduler quantum, far too coarse for a guest that relies
@@ -342,6 +376,7 @@ int64_t sys_timer_usleep(ppu_context* ctx)
          * friendly to an SMT sibling.  Longer sub-ms waits still yield so they
          * cannot monopolise a core.  PS3_SHORT_SLEEP_SPIN=0 restores v53. */
         ensure_qpc_init();
+        if (poll_sleep(usec, ctx->thread_id == 1)) return CELL_OK;
         LARGE_INTEGER qpc_start, qpc_now;
         QueryPerformanceCounter(&qpc_start);
         const int64_t qpc_deadline = qpc_start.QuadPart +
