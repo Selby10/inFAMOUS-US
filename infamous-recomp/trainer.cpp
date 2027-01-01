@@ -1119,15 +1119,17 @@ constexpr uint32_t kFovAngle = 0x294u, kFovAspect = 0x29Cu, kFovTanX = 0x2A0u, k
 constexpr uint32_t kFnCamUpdate = PGM(0x00334EF0u), kFnCamUpdateThunk = PGM(0x004CC3E8u);
 /* the camera and its modes are fixed objects of the program (0x008F8ED0 on the European disc), not on the heap */
 inline bool fov_obj(uint32_t p) { return p >= 0x00720000u && p < 0xC0000000u && (p & 3u) == 0; }
-struct CamMode { uint32_t addr, word; void (*fn)(ppu_context*); uint32_t cam; bool play; };
+/* The game calls a mode through its second base class: a stub (r3 -= 0x100, then a direct jump to the frame function). The frame
+ * function's own address is only in the first class table, which nothing calls each frame, so both are hooked. */
+struct CamMode { uint32_t addr, word, stub; void (*fn)(ppu_context*); uint32_t cam; bool play; };
 const CamMode kCamModes[] = {                      /* word = first instruction, checked before hooking */
-    { PGM(0x00073AB8u), 0x38000760u, func_00073AB8, 0x108u, true  },   /* free camera */
-    { PGM(0x00085440u), 0x38000340u, func_00085440, 0x108u, true  },   /* aiming */
-    { PGM(0x000804B8u), 0x380003F0u, func_000804B8, 0x118u, false },
-    { PGM(0x0007F780u), 0xF821FF31u, func_0007F780, 0x108u, false },
-    { PGM(0x0007F4A0u), 0x380000B0u, func_0007F4A0, 0x108u, false },
-    { PGM(0x00082010u), 0xF821FF71u, func_00082010, 0x108u, false },
-    { PGM(0x00082CD0u), 0x38000190u, func_00082CD0, 0x108u, false },
+    { PGM(0x00073AB8u), 0x38000760u, PGM(0x00477670u), func_00073AB8, 0x108u, true  },   /* free camera */
+    { PGM(0x00085440u), 0x38000340u, PGM(0x00479348u), func_00085440, 0x108u, true  },   /* aiming */
+    { PGM(0x000804B8u), 0x380003F0u, PGM(0x00478C78u), func_000804B8, 0x118u, false },
+    { PGM(0x0007F780u), 0xF821FF31u, PGM(0x00478C70u), func_0007F780, 0x108u, false },
+    { PGM(0x0007F4A0u), 0x380000B0u, PGM(0x00478C68u), func_0007F4A0, 0x108u, false },
+    { PGM(0x00082010u), 0xF821FF71u, PGM(0x004792C0u), func_00082010, 0x108u, false },
+    { PGM(0x00082CD0u), 0x38000190u, PGM(0x004792C8u), func_00082CD0, 0x108u, false },
 };
 std::atomic<int> g_fov_pct{-1};
 uint32_t  s_fov_cam = 0;        /* the camera the last mode drove (main thread, like the rest) */
@@ -1174,9 +1176,16 @@ template <int N> void fov_mode_hook(ppu_context* ctx)
     if (!fov_obj(mode)) return;
     const uint32_t cam = vm_read32(mode + m.cam);
     if (!fov_obj(cam)) return;
+    static bool told = false;
+    if (!told) { told = true; std::fprintf(stderr, "[fov] camera mode %d (%s) in use, camera %08X\n", N, m.play ? "play" : "scripted", cam); }
     if (cam != s_fov_cam) { s_fov_cam = cam; s_fov_t = now_ms(); }
     s_fov_play = m.play; s_fov_scripted = m.play ? 0 : s_fov_scripted + 1;
     fov_refresh(cam);
+}
+template <int N> void fov_stub_hook(ppu_context* ctx)
+{
+    ctx->gpr[3] = (uint32_t)ctx->gpr[3] - 0x100u;
+    fov_mode_hook<N>(ctx);
 }
 void fov_update_hook(ppu_context* ctx)
 {
@@ -1192,12 +1201,14 @@ void fov_update_thunk_hook(ppu_context* ctx)
 void fov_install()
 {
     bool ok = vm_read32(kFnCamUpdate) == 0x38000160u && vm_read32(kFnCamUpdateThunk) == 0x3863FFA0u;
-    for (const CamMode& m : kCamModes) ok = ok && vm_read32(m.addr) == m.word;
+    for (const CamMode& m : kCamModes) ok = ok && vm_read32(m.addr) == m.word && vm_read32(m.stub) == 0x3863FF00u;
     if (!ok) { std::fprintf(stderr, "[fov] NOT installed: this program's camera code differs\n"); return; }
     static void (*const hook[])(ppu_context*) = { fov_mode_hook<0>, fov_mode_hook<1>, fov_mode_hook<2>, fov_mode_hook<3>,
                                                   fov_mode_hook<4>, fov_mode_hook<5>, fov_mode_hook<6> };
+    static void (*const stub[])(ppu_context*) = { fov_stub_hook<0>, fov_stub_hook<1>, fov_stub_hook<2>, fov_stub_hook<3>,
+                                                  fov_stub_hook<4>, fov_stub_hook<5>, fov_stub_hook<6> };
     static_assert(sizeof hook / sizeof hook[0] == sizeof kCamModes / sizeof kCamModes[0], "one hook per camera mode");
-    for (size_t i = 0; i < sizeof hook / sizeof hook[0]; ++i) ppu_register_function(kCamModes[i].addr, hook[i]);
+    for (size_t i = 0; i < sizeof hook / sizeof hook[0]; ++i) { ppu_register_function(kCamModes[i].addr, hook[i]); ppu_register_function(kCamModes[i].stub, stub[i]); }
     ppu_register_function(kFnCamUpdate, fov_update_hook);
     ppu_register_function(kFnCamUpdateThunk, fov_update_thunk_hook);
     const float k = fov_scale();
