@@ -990,6 +990,21 @@ static int mouse_virt(HWND hwnd, unsigned bbw, unsigned bbh, float* vx, float* v
     *vy = pt.y * (UIOV_VW_H / (float)rc.bottom);
     return 1;
 }
+/* The pointer of the settings menu and the trainer page. Windows' own stays hidden there: over a borderless or hidden-pointer window it
+ * could not be relied on. It shows while the mouse is in use and goes away 4 s after its last movement. */
+static void build_pointer(HWND hwnd, unsigned bbw, unsigned bbh)
+{
+    static POINT last; static ULONGLONG moved, called; static int told; POINT pt; float x, y; const ULONGLONG now = GetTickCount64();
+    if (!GetCursorPos(&pt)) return;
+    if (now - called > 300) { last = pt; moved = 0; }
+    called = now;
+    if (abs(pt.x - last.x) + abs(pt.y - last.y) > 2 || ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000)) { last = pt; moved = now; }
+    if (!moved || now - moved > 4000 || !mouse_virt(hwnd, bbw, bbh, &x, &y)) return;
+    if (!told) { told = 1; fprintf(stderr, "[settings] mouse pointer in use (%ld, %ld)\n", (long)pt.x, (long)pt.y); }
+    static const float K[4] = { 0.0f, 0.0f, 0.0f, 0.9f }, W[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    for (int i = 0; i < 20; i++) rect(x - 1.5f, y - 2.0f + i, x + 1.5f + i * 0.72f, y - 1.0f + i, K, K, 0);   /* a plain arrow: black edge, white inside */
+    for (int i = 0; i < 15; i++) rect(x, y + 1.0f + i, x + 0.3f + i * 0.72f, y + 2.0f + i, W, W, 0);
+}
 /* returns 1 when the menu (or the hint) wants to draw this frame */
 static int menu_tick(HWND hwnd, unsigned bbw, unsigned bbh)
 {
@@ -1778,6 +1793,7 @@ void uiov_render(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, D3D12_CPU_DES
             if (s_tr_open) build_trainer();
             else if (s_menu_open) build_menu();
             else { if (s_hint_on) build_hint(); if (s_wm_on) build_watermark(); else tr_hud_build(); }   /* v238 */
+            if (s_tr_open || s_menu_open) build_pointer(hwnd, bbw, bbh);
             fps_build();   /* v212 */
             if (s_nv) uiov_draw_list(cl, rtv, bbw, bbh);
             tv_draw(dev, cl, rtv, bbw, bbh, rtfmt);

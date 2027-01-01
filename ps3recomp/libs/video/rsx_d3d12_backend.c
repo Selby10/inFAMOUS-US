@@ -1980,7 +1980,8 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     switch (msg) {
     case WM_SETCURSOR: {   /* v150: hide the pointer while cellPad's mouse-look owns it */
         extern volatile int g_pad_mouse_captured;
-        if (g_pad_mouse_captured && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }
+        extern volatile int g_uiov_menu_open;   /* the settings menu draws its own (build_pointer) */
+        if ((g_pad_mouse_captured || g_uiov_menu_open) && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }
         break;
     }
     case WM_INPUT: {       /* v153: raw mouse counts for cellPad's mouse-look (no pointer acceleration) */
