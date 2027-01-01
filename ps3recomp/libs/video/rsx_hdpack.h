@@ -9,7 +9,7 @@
  * the other, tightly packed, bottom-up like the game's, on a 4 KB boundary. HDPACK=0 = off. */
 #define HD_FRAME_MB 8
 typedef struct { u32 csum, w, h, fmt, W, H, nlev, zero; u64 fnv, off, size, zero2; } HdEnt;
-typedef struct { const HdEnt* e; const u8* px; int unit, next; volatile LONG st; } HdPic;   /* st: 0 not asked for, 1 asked for, 2 in memory */
+typedef struct { const HdEnt* e; const u8* px; int unit, next; volatile LONG st; volatile u32 seen; } HdPic;   /* st: 0 not asked for, 1 asked for, 2 in memory; seen: frame of the last use */
 static HdPic* s_hd = NULL; static int s_hd_n = 0;
 static int* volatile s_hd_tab = NULL; static u32 s_hd_mask = 0;
 static volatile LONG* s_hd_q = NULL; static volatile LONG s_hd_qw = 0; static HANDLE s_hd_ev = NULL;
@@ -82,8 +82,8 @@ static inline int hd_same(const HdPic* q, u32 w, u32 h, u32 basef, u32 cs) { ret
 static inline u32 hd_key(u32 w, u32 h, u32 basef, int cube, u32 cs)
 {
     const int* const t = s_hd_tab; u32 k = 0; if (!t || cube || basef < 0x86u || basef > 0x88u) return 0;
-    for (int i = t[cs & s_hd_mask]; i; i = s_hd[i - 1].next) if (hd_same(&s_hd[i - 1], w, h, basef, cs))
-        k += ((s_hd[i - 1].st == 2 ? 0x48440001u : 0x48450001u) + (u32)i) * 2654435761u;   /* not read yet counts too: a pack switched on during play was never asked for, as nothing seemed to have changed */
+    for (int i = t[cs & s_hd_mask]; i; i = s_hd[i - 1].next) if (hd_same(&s_hd[i - 1], w, h, basef, cs)) { s_hd[i - 1].seen = *(volatile u32*)&s_tex_frame;
+        k += ((s_hd[i - 1].st == 2 ? 0x48440001u : 0x48450001u) + (u32)i) * 2654435761u;   /* not read yet counts too: a pack switched on during play was never asked for, as nothing seemed to have changed */ }
     return k;
 }
 static int pi_ours(u32 w, u32 h, u32 cs);   /* rsx_padicons.h */
@@ -101,4 +101,14 @@ static const HdPic* hd_take(u32 w, u32 h, u32 basef, u32 cs, const u8* src, u32 
         return NULL;
     }
     return NULL;
+}
+/* For tools/texture_review.py: the names of the pictures of the last frames, one a line, as the tool writes them. Caller frees. */
+static char* hd_names(void)
+{
+    const u32 now = *(volatile u32*)&s_tex_frame; int n = 0; if (!s_hd_tab) return NULL;
+    for (int i = 0; i < s_hd_n; i++) n += s_hd[i].seen && now - s_hd[i].seen <= 8u;
+    char* const o = n ? (char*)malloc((size_t)n * 64u + 64u) : NULL; size_t at = 0; if (!o) return NULL;
+    for (int i = 0; i < s_hd_n && n > 0; i++) if (s_hd[i].seen && now - s_hd[i].seen <= 8u) { const HdEnt* e = s_hd[i].e; n--;
+        at += (size_t)snprintf(o + at, 64, "%08x_%016llx_%ux%u_DXT%u.png%c", e->csum, (unsigned long long)e->fnv, e->w, e->h, e->fmt == 0x86u ? 1u : e->fmt == 0x87u ? 3u : 5u, 10); }
+    return o;
 }

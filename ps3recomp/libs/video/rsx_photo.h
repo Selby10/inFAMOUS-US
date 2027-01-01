@@ -128,7 +128,7 @@ static void photo_barrier(ID3D12Resource* r, D3D12_RESOURCE_STATES a, D3D12_RESO
 int rsx_photo_styled(void) { return g_freecam_on && ((g_photo_look && g_photo_amount > 0) || g_photo_frame || g_photo_vignette); }
 
 /* ---- saving: a PNG in the photos folder next to mods, written by a thread of its own */
-typedef struct { u8* px; u32 w, h; } PhotoJob;
+typedef struct { u8* px; u32 w, h; char* names; } PhotoJob;
 static void photo_out(void* f, void* d, int n) { fwrite(d, 1, (size_t)n, (FILE*)f); }
 static DWORD WINAPI photo_write(LPVOID p)
 {
@@ -139,8 +139,12 @@ static DWORD WINAPI photo_write(LPVOID p)
     FILE* const o = fopen(f, "wb"); int ok = o != NULL;
     if (o) { ok = stbi_write_png_to_func(photo_out, o, (int)j->w, (int)j->h, 3, j->px, (int)j->w * 3); ok = fclose(o) == 0 && ok; }
     if (ok) snprintf(m, sizeof m, "Saved: photos/%s", n); else snprintf(m, sizeof m, "The picture could not be saved");
-    photo_say(m); free(j->px); free(j); return 0;
+    if (ok && j->names) {   /* what was on screen, for tools/texture_review.py: only when that has made the folder */
+        snprintf(f, sizeof f, "..\\photos\\pictures\\%s.txt", n); FILE* const q = fopen(f, "wb"); if (q) { fputs(j->names, q); fclose(q); }
+    }
+    photo_say(m); free(j->names); free(j->px); free(j); return 0;
 }
+static char* s_ph_names = NULL;
 static void photo_fetch(void)   /* some frames later: the card has finished that one */
 {
     if (!s_ph_rb || !s_ph_at || s_d3d.frame_count < s_ph_at + FRAME_COUNT + 2u) return;
@@ -152,7 +156,7 @@ static void photo_fetch(void)   /* some frames later: the card has finished that
     if (j) j->px = (u8*)malloc((size_t)cw * ch * 3u);
     if (j && j->px && SUCCEEDED(s_ph_rb->lpVtbl->Map(s_ph_rb, 0, &rr, &m)) && m) {
         for (u32 y = 0; y < ch; y++) { const u8* s = (const u8*)m + (size_t)(y + cy) * s_ph_pitch + (size_t)cx * 4u; u8* d = j->px + (size_t)y * cw * 3u; for (u32 x = 0; x < cw; x++, s += 4, d += 3) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; } }
-        s_ph_rb->lpVtbl->Unmap(s_ph_rb, 0, &no); j->w = cw; j->h = ch;
+        s_ph_rb->lpVtbl->Unmap(s_ph_rb, 0, &no); j->w = cw; j->h = ch; j->names = s_ph_names; s_ph_names = NULL;
         const HANDLE h = CreateThread(NULL, 0, photo_write, j, 0, NULL); if (h) { SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(h); } else photo_write(j);
     } else { if (j) free(j->px); free(j); photo_say("The picture could not be saved"); }
     s_ph_rb->lpVtbl->Release(s_ph_rb); s_ph_rb = NULL;
@@ -171,6 +175,7 @@ static void photo_take(ID3D12Resource* bb)
     photo_barrier(bb, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
     s_d3d.cmd_list->lpVtbl->CopyTextureRegion(s_d3d.cmd_list, &d, 0, 0, 0, &s, NULL);
     photo_barrier(bb, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    free(s_ph_names); s_ph_names = hd_names();
     s_ph_at = s_d3d.frame_count ? s_d3d.frame_count : 1u;
 }
 /* once per presented picture; the back buffer is a render target before and after */

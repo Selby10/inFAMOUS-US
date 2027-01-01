@@ -8,7 +8,7 @@
 
 It can be stopped at any time and goes on where it was. Pictures that hold directions instead of colours (normal maps) keep the game's own:
 an upscaler for colours would bend the light on them. Needs torch, spandrel, numpy, Pillow. The results are the game's pictures: keep them to yourself."""
-import os, re, sys, time, urllib.request
+import json, os, re, sys, time, urllib.request
 from pathlib import Path
 import numpy as np
 from PIL import Image
@@ -125,7 +125,10 @@ def main():
     print('2. Enlarging them'); upscale(src, big, work / '4x-PBRify_UpscalerV4.pth')
     print('3. Writing the packs')
     names = {f.name for f in src.glob('*.png')}
-    for label, times in (('4K', 4), ('1080p', 2)): hp.pack(str(big), str(mods / ('%s %s' % (opt['--name'], label)) / 'textures.hdp'), 4096, str(src), times, names)
+    redone = work / 'redone'; marks = json.loads((work / 'review.json').read_text()) if (work / 'review.json').exists() else {}   # texture_review.py
+    own = {n for n, m in marks.items() if m == 'keep' or (m == 'work' and not (redone / n).exists())} & names
+    if own: print("%d pictures stay the game's own, as marked in the texture review" % len(own)); names -= own
+    for label, times in (('4K', 4), ('1080p', 2)): hp.pack(str(big), str(mods / ('%s %s' % (opt['--name'], label)) / 'textures.hdp'), 4096, str(src), times, names, str(redone))
     print('Done. Switch on ONE of them in Settings > Mods.')
 
 

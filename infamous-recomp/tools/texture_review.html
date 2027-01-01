@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Texture review</title>
+<style>
+:root{--bg:#101318;--panel:#181d25;--line:#2b333f;--text:#e6eaf0;--dim:#94a0b0;--blue:#4cb8f0;--good:#57c785;--work:#f0a63c;--keep:#e06055}
+*{box-sizing:border-box}html,body{height:100%}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column}
+button,select,input{font:inherit;color:inherit;background:#222935;border:1px solid var(--line);border-radius:4px;padding:6px 11px}button{cursor:pointer}button:hover{border-color:var(--blue)}
+:focus-visible{outline:2px solid var(--blue);outline-offset:1px}button.on{background:#1d4257;border-color:var(--blue)}button:disabled{opacity:.4;cursor:default}
+header,.bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+h1{font-size:16px;margin:0 8px 0 0;font-weight:600}label{color:var(--dim);display:flex;gap:6px;align-items:center}#count{color:var(--dim);margin-left:auto}
+#grid{flex:1;overflow:auto;padding:14px;display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px;align-content:start}
+.pic{padding:0;background:var(--panel);border:2px solid var(--line);border-radius:5px;overflow:hidden;text-align:left;display:block}
+.pic img{display:block;width:100%;aspect-ratio:1;object-fit:contain;background:#000}.pic span{display:flex;justify-content:space-between;padding:4px 7px;font-size:12px;color:var(--dim)}
+.pic.good{border-color:var(--good)}.pic.work{border-color:var(--work)}.pic.keep{border-color:var(--keep)}.pic.wait img{opacity:.45}
+.pic b{font-weight:600}.good b{color:var(--good)}.work b{color:var(--work)}.keep b{color:var(--keep)}
+#pages{display:flex;gap:10px;align-items:center;justify-content:center;padding:8px;background:var(--panel);border-top:1px solid var(--line)}
+#view{position:fixed;inset:0;background:var(--bg);display:none;flex-direction:column}#view.open{display:flex}
+#stage{flex:1;position:relative;overflow:hidden;cursor:grab;touch-action:none;background:#0a0c10 repeating-conic-gradient(#14181f 0 25%,#0c0f14 0 50%) 0 0/24px 24px}
+.pane{position:absolute;inset:0;overflow:hidden}.pane img{position:absolute;left:0;top:0;transform-origin:0 0;user-select:none;-webkit-user-drag:none}
+.tag{position:absolute;top:10px;padding:3px 9px;background:#000b;border-radius:4px;font-size:13px;pointer-events:none}#cut{position:absolute;top:0;bottom:0;width:2px;background:var(--blue);cursor:ew-resize}
+#cut::after{content:"";position:absolute;top:50%;left:-15px;width:32px;height:32px;margin-top:-16px;border-radius:50%;border:2px solid var(--blue);background:#0009}
+#msg{position:absolute;right:16px;bottom:16px;max-width:min(420px,45%);display:none;padding:9px 14px;background:#000d;border:1px solid var(--line);border-radius:4px;pointer-events:none}
+.bar .g{display:flex;gap:6px}.bar.low{border:0;border-top:1px solid var(--line);justify-content:center}kbd{font:12px Consolas,monospace;color:var(--dim);margin-left:6px}
+#name{font:13px Consolas,monospace;color:var(--dim)}.m-good.on{background:#1f4a33;border-color:var(--good)}.m-work.on{background:#57401a;border-color:var(--work)}.m-keep.on{background:#572723;border-color:var(--keep)}
+#empty{grid-column:1/-1;color:var(--dim);padding:60px 20px;text-align:center}
+</style></head><body>
+<header><h1>Texture review</h1>
+<label>Show <select id="show"><option value="all">All pictures</option><option value="un">Not marked yet</option><option value="work">Needs work</option><option value="keep">Keep original</option><option value="good">Good</option></select></label>
+<label>From <select id="photo"><option value="">the whole game</option></select></label>
+<label>Order <select id="order"><option value="score">Most altered first</option><option value="size">Largest first</option><option value="name">By name</option></select></label>
+<label>Find <input id="find" size="12" placeholder="part of a name"></label><button id="again">Refresh</button><span id="count"></span></header>
+<main id="grid"></main>
+<div id="pages"><button id="prevp">Previous page</button><span id="pg"></span><button id="nextp">Next page</button></div>
+<section id="view" aria-label="Compare">
+<div class="bar"><button id="back">Back<kbd>Esc</kbd></button><span class="g"><button id="prev" aria-label="Previous picture">&#9664;</button><button id="next" aria-label="Next picture">&#9654;</button></span><span id="pos"></span><span id="name"></span>
+<span class="g" style="margin-left:auto"><button id="wipe">Slider</button><button id="side">Side by side</button></span><span class="g"><button id="x4">4K pack</button><button id="x2">1080p pack</button></span><button id="solid">Ignore transparency<kbd>T</kbd></button><button id="fit">Fit<kbd>F</kbd></button></div>
+<div id="stage"><div class="pane" id="pa"><img id="old" alt="The game's picture"></div><div class="pane" id="pb"><img id="new" alt="The HD picture"></div><div id="cut"></div><span class="tag" id="ta" style="left:10px">Original</span><span class="tag" id="tb" style="right:10px">HD</span><div id="msg"></div></div>
+<div class="bar low"><button class="m-good" data-m="good">Good<kbd>1</kbd></button><button class="m-work" data-m="work">Needs work<kbd>2</kbd></button><button class="m-keep" data-m="keep">Keep original<kbd>3</kbd></button><button data-m="">Clear<kbd>0</kbd></button></div>
+</section>
+<script>
+const $=i=>document.getElementById(i),PER=120,MARK={good:'Good',work:'Needs work',keep:'Original'};
+let pics=[],photos={},cur=[],page=0,at=-1,side=false,x=4,solid=false,z=1,px=0,py=0,cut=.5;
+const size=n=>n.split('_')[2],area=n=>size(n).split('x').reduce((a,b)=>a*b,1);
+async function load(keep){let d;try{d=await(await fetch('/list')).json()}catch(e){$('count').textContent='Not connected: is the PowerShell window still open?';return}
+ pics=d.pics.map(p=>({n:p[0],have:p[1],mark:p[2],score:p[3],redone:p[4]}));photos=d.photos;const was=$('photo').value;$('photo').length=1;
+ for(const k in photos)if(photos[k].length)$('photo').add(new Option(k.replace('inFamous ','Photo ').replace('.png','')+' ('+photos[k].length+')',k));$('photo').value=photos[was]?was:'';pick(keep)}
+function pick(keep){const s=$('show').value,f=$('find').value.trim().toLowerCase(),o=$('order').value,ph=photos[$('photo').value],set=ph&&new Set(ph);
+ cur=pics.filter(p=>(!set||set.has(p.n))&&(!f||p.n.toLowerCase().includes(f))&&(s=='all'||(s=='un'?!p.mark&&p.have:p.mark==s)));
+ cur.sort((a,b)=>o=='score'?b.have-a.have||b.score-a.score:o=='size'?area(b.n)-area(a.n):0);if(!keep)page=0;draw()}
+function draw(){const n=Math.max(1,Math.ceil(cur.length/PER));page=Math.min(page,n-1);const g=$('grid');g.textContent='';
+ cur.slice(page*PER,(page+1)*PER).forEach((p,i)=>{const b=document.createElement('button'),m=document.createElement('img'),s=document.createElement('span'),t=document.createElement('b');b.className='pic '+p.mark+(p.have||p.redone?'':' wait');
+  m.loading='lazy';m.alt=p.n;m.src='/thumb?n='+encodeURIComponent(p.n);s.textContent=size(p.n);t.textContent=p.redone?'Redone':p.mark?MARK[p.mark]:p.have?'':'no HD yet';s.append(t);b.append(m,s);b.onclick=()=>open(page*PER+i);g.append(b)});
+ if(!cur.length){const e=document.createElement('div');e.id='empty';e.textContent='No pictures match. Change Show, From or Find.';g.append(e)}
+ const c=k=>pics.filter(p=>p.mark==k).length;$('count').textContent=`${cur.length} shown, ${pics.filter(p=>p.have).length} of ${pics.length} enlarged. Good ${c('good')}, needs work ${c('work')}, original ${c('keep')}`;
+ $('pg').textContent=`Page ${page+1} of ${n}`;$('prevp').disabled=!page;$('nextp').disabled=page>=n-1}
+const url=(k,p)=>`/${k}?n=${encodeURIComponent(p.n)}&x=${x}&solid=${+solid}`;
+function open(i,same){if(i<0||i>=cur.length)return;at=i;const p=cur[i];$('view').classList.add('open');$('old').src=url('old',p);$('new').style.visibility='hidden';msg('');
+ if(p.have||p.redone){msg('Loading\u2026');$('new').src=url('new',p)}else{$('new').removeAttribute('src');msg('Not enlarged: still to come, or left alone on purpose (light directions, button prompts).')}
+ $('name').textContent=p.n;$('pos').textContent=`${i+1} of ${cur.length}`;marks();if(!same)fit();else place();const q=cur[i+1];if(q&&q.have)setTimeout(()=>{if(at==i)new Image().src=url('new',q)},400)}
+function msg(t){$('msg').textContent=t;$('msg').style.display=t?'block':'none'}
+$('new').onload=()=>{$('new').style.visibility='';msg('')};$('new').onerror=()=>{if($('new').getAttribute('src'))msg('This picture could not be read.')};
+function marks(){document.querySelectorAll('[data-m]').forEach(b=>b.classList.toggle('on',!!b.dataset.m&&b.dataset.m==cur[at].mark));for(const[i,v]of[['wipe',!side],['side',side],['x4',x==4],['x2',x==2],['solid',solid]])$(i).classList.toggle('on',v)}
+async function mark(m){const p=cur[at];try{const r=await fetch('/mark',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({n:p.n,mark:m})});if(!r.ok)throw 0}catch(e){msg('Not saved: is the PowerShell window still open?');return}
+ p.mark=m;marks();if(m&&at+1<cur.length)open(at+1)}
+const dim=()=>size(cur[at].n).split('x').map(Number),box=()=>{const r=$('stage').getBoundingClientRect();return[side?r.width/2:r.width,r.height]};
+function fit(){const[w,h]=dim(),[W,H]=box();z=Math.min(W/w,H/h)*.96;px=(W-w*z)/2;py=(H-h*z)/2;place()}
+function place(){const[w,h]=dim(),[W]=box(),full=$('stage').clientWidth;for(const i of['old','new']){const e=$(i);e.style.width=w+'px';e.style.height=h+'px';e.style.transform=`translate(${px}px,${py}px) scale(${z})`}
+ $('pa').style.cssText=side?`right:${W}px`:`clip-path:inset(0 ${full*(1-cut)}px 0 0)`;$('pb').style.cssText=side?`left:${W}px`:`clip-path:inset(0 0 0 ${full*cut}px)`;$('cut').style.cssText=side?'display:none':`left:${full*cut}px`;$('ta').style.left='10px';$('tb').textContent=x==4?'HD 4K':'HD 1080p'}
+$('stage').onwheel=e=>{e.preventDefault();const r=$('stage').getBoundingClientRect();let mx=e.clientX-r.left,my=e.clientY-r.top;if(side&&mx>r.width/2)mx-=r.width/2;const f=Math.exp(-e.deltaY*.0015),n=Math.min(40,Math.max(.1,z*f));px=mx-(mx-px)*n/z;py=my-(my-py)*n/z;z=n;place()};
+let drag=null;$('stage').onpointerdown=e=>{drag={c:e.target==$('cut'),x:e.clientX,y:e.clientY};$('stage').setPointerCapture(e.pointerId)};
+$('stage').onpointermove=e=>{if(!drag)return;if(drag.c){const r=$('stage').getBoundingClientRect();cut=Math.min(.99,Math.max(.01,(e.clientX-r.left)/r.width))}else{px+=e.clientX-drag.x;py+=e.clientY-drag.y}drag.x=e.clientX;drag.y=e.clientY;place()};$('stage').onpointerup=$('stage').onpointercancel=()=>drag=null;
+function close(){$('view').classList.remove('open');page=Math.floor(Math.max(0,at)/PER);at=-1;draw()}
+$('back').onclick=close;$('prev').onclick=()=>open(at-1);$('next').onclick=()=>open(at+1);$('fit').onclick=fit;$('wipe').onclick=()=>{side=false;marks();fit()};$('side').onclick=()=>{side=true;marks();fit()};
+$('x4').onclick=()=>{x=4;open(at,1)};$('x2').onclick=()=>{x=2;open(at,1)};$('solid').onclick=()=>{solid=!solid;open(at,1)};document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>mark(b.dataset.m));
+$('prevp').onclick=()=>{page--;draw();$('grid').scrollTop=0};$('nextp').onclick=()=>{page++;draw();$('grid').scrollTop=0};$('again').onclick=()=>load(1);for(const i of['show','order','photo'])$(i).onchange=()=>pick();$('find').oninput=()=>pick();
+addEventListener('resize',()=>{if(at>=0)fit()});
+addEventListener('keydown',e=>{if(at<0||e.ctrlKey||e.altKey||e.metaKey)return;const k=e.key.toLowerCase(),f={escape:close,arrowleft:()=>open(at-1),arrowright:()=>open(at+1),f:fit,t:()=>$('solid').click(),1:()=>mark('good'),2:()=>mark('work'),3:()=>mark('keep'),0:()=>mark('')}[k];if(f){e.preventDefault();f()}});
+load();
+</script></body></html>
