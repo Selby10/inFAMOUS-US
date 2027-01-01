@@ -653,24 +653,24 @@ static D3D12State s_d3d;
 static int s_fg_proxy = 0;   /* AMD's frame generation swap chain is in place of ours */
 /* For the F1 counter, after each picture of the game went out: its swap chain counts generated pictures too, so the difference to
  * ours over a second is what frame generation added. */
+static int s_fg_rates_have = 0;   /* 0 = count from the next picture on (a new swap chain starts at 0) */
 static void fg_rates(void)
 {
     extern void uiov_fg_rates(double fg_fps, double out_fps, int valid);
-    static LARGE_INTEGER f, t0; static UINT c0; static unsigned own = 0; static int have = 0, said = 0;
+    static LARGE_INTEGER f, t0; static UINT c0; static unsigned own = 0; static int said = 0;
     LARGE_INTEGER t; QueryPerformanceCounter(&t); own++;
     if (!f.QuadPart) QueryPerformanceFrequency(&f);
     const double dt = (double)(t.QuadPart - t0.QuadPart) / (double)f.QuadPart;
-    if (have && dt < 1.0) return;
+    if (s_fg_rates_have && dt < 1.0) return;
     UINT c = 0; const HRESULT hr = s_d3d.swap_chain->lpVtbl->GetLastPresentCount(s_d3d.swap_chain, &c);
     if (FAILED(hr)) {
         if (said++ < 3) fprintf(stderr, "[FSR] the frame generation swap chain gives no picture count (0x%08X)%c", (unsigned)hr, 10);
         uiov_fg_rates(0.0, 0.0, 0);
-    } else if (have) {
+    } else if (s_fg_rates_have) {
         const double all = (double)(UINT)(c - c0) / dt, game = (double)own / dt;
         uiov_fg_rates(all > game ? all - game : 0.0, all, 1);
     }
-    have = SUCCEEDED(hr) || have; c0 = c; own = 0; t0 = t;
-    if (FAILED(hr)) have = 0;
+    s_fg_rates_have = SUCCEEDED(hr); c0 = c; own = 0; t0 = t;
 }
 
 /* ---------------------------------------------------------------------------

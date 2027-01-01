@@ -76,9 +76,14 @@ float rsx_dlss_render_ratio(void);
  * render_w/h = the internal render size; out_w/h = the backbuffer (larger when upscaling). */
 void  rsx_dlss_device_init(struct ID3D12Device* dev, uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h);
 /* The settings menu chose another upscaler (rsx_gfxset.h): forget the configuration and the feature, read UPSCALER again.
- * Render thread and GPU idle; rsx_dlss_device_init follows. fg_on: FSR frame generation owns the swap chain (no change then). */
+ * Render thread and GPU idle; rsx_dlss_device_init follows. */
 void  rsx_dlss_reload(void);
-int   rsx_dlss_fg_on(void);
+int   rsx_dlss_fg_on(void);          /* FSR frame generation owns the swap chain */
+/* Frame generation off while the game runs: stop (then wait for the GPU and give the back buffers back), destroy; want: what
+ * the next rsx_dlss_wrap_swapchain does. */
+void  rsx_dlss_fg_stop(void);
+void  rsx_dlss_fg_destroy(void);
+void  rsx_dlss_fg_want(int on);
 int   rsx_dlss_active(void);
 int   rsx_dlss_upscaling(void);      /* active, and the output is larger than the render size */
 float rsx_dlss_mip_bias(void);       /* add to mipmapped samplers' LOD bias (0 when off) */

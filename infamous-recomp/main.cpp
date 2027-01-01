@@ -856,7 +856,7 @@ static __declspec(noinline) void v242b_cpu_fallback(int lvl, int need)
             PROCESS_INFORMATION pi; ZeroMemory(&pi, sizeof pi);
             HANDLE job = CreateJobObjectW(NULL, NULL);
             if (job) { JOBOBJECT_EXTENDED_LIMIT_INFORMATION li; ZeroMemory(&li, sizeof li);
-                       li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                       li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;   /* Restart Game leaves it */
                        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof li); }
             if (CreateProcessW(path, GetCommandLineW(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
                 if (job) AssignProcessToJobObject(job, pi.hProcess);
@@ -920,11 +920,69 @@ static void configure_stdout_buffering(void)
 extern "C" int ps3_jobrec_replay_main(void);
 extern "C" int ppu_replay_main(void);
 extern "C" int gcm_walk_replay_main(void);
+#ifdef _WIN32
+/* Restart Game (the settings menu, for what only a new start can change): the same program with the same command line, the
+ * environment it was started with -- not ours, where the settings have left their marks by now -- and the same log files.
+ * It waits for this process to end before it does anything (INFAMOUS_RESTART_PID). */
+namespace restart {
+static WCHAR* s_env = NULL; static size_t s_env_n = 0;   /* block without its closing 0 */
+static HANDLE s_out[3] = { NULL, NULL, NULL };
+static void boot(void)
+{
+    WCHAR v[16]; const DWORD n = GetEnvironmentVariableW(L"INFAMOUS_RESTART_PID", v, 16);
+    if (n && n < 16) {
+        SetEnvironmentVariableW(L"INFAMOUS_RESTART_PID", NULL); _putenv_s("INFAMOUS_RESTART_PID", "");
+        HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)wcstoul(v, NULL, 10));
+        if (p) { WaitForSingleObject(p, 30000); CloseHandle(p); }
+        fprintf(stderr, "\n[RESTART] the game starts again\n");
+    }
+    if (WCHAR* b = GetEnvironmentStringsW()) {
+        size_t k = 0; while (b[k]) k += wcslen(b + k) + 1;
+        s_env = (WCHAR*)malloc((k + 64) * sizeof(WCHAR)); if (s_env) { memcpy(s_env, b, k * sizeof(WCHAR)); s_env_n = k; }
+        FreeEnvironmentStringsW(b);
+    }
+    static const DWORD id[3] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+    for (int i = 0; i < 3; i++) { const HANDLE h = GetStdHandle(id[i]);   /* kept: LOG_ASYNC puts pipes in their place */
+        if (!h || h == INVALID_HANDLE_VALUE || !DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &s_out[i], 0, FALSE, DUPLICATE_SAME_ACCESS)) s_out[i] = NULL; }
+}
+static int go(void)
+{
+    static int done = 0; if (done) return 1;
+    WCHAR exe[2048]; const DWORD n = GetModuleFileNameW(NULL, exe, 2048);
+    if (!s_env || !n || n >= 2048) return 0;
+    WCHAR* const cmd = _wcsdup(GetCommandLineW()); if (!cmd) return 0;
+    WCHAR* const e = s_env + s_env_n;
+    const int m = _snwprintf(e, 62, L"INFAMOUS_RESTART_PID=%lu", (unsigned long)GetCurrentProcessId()); e[m] = 0; e[m + 1] = 0;
+    /* only the three streams are handed over, nothing else this process has open */
+    HANDLE inh[3]; int ni = 0;
+    for (int i = 0; i < 3; i++) if (s_out[i] && SetHandleInformation(s_out[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) inh[ni++] = s_out[i];
+    SIZE_T asz = 0; InitializeProcThreadAttributeList(NULL, 1, 0, &asz);
+    LPPROC_THREAD_ATTRIBUTE_LIST al = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(asz);
+    int ok = al && InitializeProcThreadAttributeList(al, 1, 0, &asz);
+    if (ok && ni) ok = UpdateProcThreadAttribute(al, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inh, ni * sizeof(HANDLE), NULL, NULL);
+    STARTUPINFOEXW si = {}; si.StartupInfo.cb = sizeof si; si.lpAttributeList = al;
+    if (ni) { si.StartupInfo.dwFlags = STARTF_USESTDHANDLES; si.StartupInfo.hStdInput = s_out[0]; si.StartupInfo.hStdOutput = s_out[1]; si.StartupInfo.hStdError = s_out[2]; }
+    PROCESS_INFORMATION pi = {};
+    const DWORD fl = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+    /* out of a job that would end with us (the compatibility start below); where that is not allowed, inside it */
+    if (ok) ok = CreateProcessW(exe, cmd, NULL, NULL, ni != 0, fl | CREATE_BREAKAWAY_FROM_JOB, s_env, NULL, &si.StartupInfo, &pi)
+              || CreateProcessW(exe, cmd, NULL, NULL, ni != 0, fl, s_env, NULL, &si.StartupInfo, &pi);
+    if (!ok) fprintf(stderr, "[RESTART] failed (%lu)\n", GetLastError());
+    else { AllowSetForegroundWindow(pi.dwProcessId); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); done = 1;
+           fprintf(stderr, "[RESTART] the next one is pid %lu\n", pi.dwProcessId); }
+    if (al) { DeleteProcThreadAttributeList(al); free(al); }
+    free(cmd);
+    return ok;
+}
+}
+extern "C" int (*g_game_restart_fn)(void);
+#endif
 int main(int argc, char** argv)
 {
 #ifdef _WIN32
     /* v241C LOG_ASYNC drain helper process (see v241c_la): nothing else runs in it */
     if (argc >= 2 && strcmp(argv[1], "--v241c-logdrain") == 0) return v241c_la::helper_main(argc, argv);
+    restart::boot(); g_game_restart_fn = restart::go;
     /* v242B PS3_AFFINITY=<hex mask> (default unset = nothing): restrict the whole process to those logical CPUs
      * BEFORE any thread exists (weak-PC emulation / user choice). bench_drive's BENCH_AFFINITY only applies the mask
      * after the start, so threads sized at boot saw all CPUs. Bits outside the system mask are ignored. */

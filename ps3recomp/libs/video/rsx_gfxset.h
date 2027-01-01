@@ -15,12 +15,14 @@
  *   BACK_BUFFERS=3|2            picture buffers: 2 = the GPU waits for the screen, a frame longer than one refresh costs two
  *   SHADOWS, TEX_ANISO, TEX_MIPS, RES_SCALE, UPSCALER   as at start-up, now also live
  *
- * RES_SCALE / UPSCALER stay start-up settings while FSR frame generation runs (its swap chain is AMD's). */
+ *   FSR_FG                      frame generation. AMD's swap chain takes the place of ours, so a change of it, or of anything
+ *                               that touches the swap chain while it runs, goes: back to a plain one, the change, AMD's again. */
 
 #define GS_SAMP   1   /* sampler tables again (anisotropy, mipmaps, the upscaler's LOD bias) */
 #define GS_SHADOW 2   /* shadow maps on / off, their size */
 #define GS_RES    4   /* render size, upscaler, back buffer size */
 #define GS_BUFS   8   /* two or three picture buffers */
+#define GS_FG    16   /* frame generation on / off */
 #define GS_WAIT_MS 350   /* the size settings: this long after the last change, so walking through a list costs one switch */
 static void sd_empty(const char* why); static void pd_empty(const char* why);   /* rsx_statdraw.h, rsx_picdraw.h */
 static volatile LONG s_gs_pend = 0;
@@ -30,8 +32,10 @@ static volatile int s_gs_shadows = -1;       /* SHADOWS asked for */
 static volatile u32 s_gs_shdim = 1024;       /* SHADOW_RES asked for; s_shd_dim = in use */
 static volatile float s_gs_shdist = 1.0f;    /* SHADOW_DIST */
 static int s_gs_lit0 = 0;                    /* SHADOW_LIT as started */
+static int s_gs_lost = 0;                    /* no swap chain came back: only a restart helps (gfxset_tick) */
 static char s_gs_up[32];                     /* UPSCALER and RES_SCALE as last asked for (render thread) */
 static volatile u32 s_gs_nbuf = 3;           /* BACK_BUFFERS asked for; s_nbuf = in use */
+static volatile int s_gs_fg = 0;             /* FSR_FG asked for */
 static float s_gs_rs = 0.0f;
 
 /* The render and output size for a RES_SCALE, with the upscaler's share of it. */
@@ -252,6 +256,67 @@ static int back_buffers_resize(void)
     if (s_d3d.readback_buf) { s_d3d.readback_buf->lpVtbl->Release(s_d3d.readback_buf); s_d3d.readback_buf = NULL; }
     return 1;
 }
+#ifdef PS3RECOMP_DLSS
+static void back_buffers_drop(void)
+{
+    for (u32 i = 0; i < FRAME_COUNT; i++) if (s_d3d.render_targets[i]) { s_d3d.render_targets[i]->lpVtbl->Release(s_d3d.render_targets[i]); s_d3d.render_targets[i] = NULL; }
+}
+/* the buffers of a new swap chain; every slot goes on from the same fence value */
+static void back_buffers_take(u64 fv)
+{
+    if (!s_d3d.swap_chain || !back_buffers_get()) { s_gs_lost = 1; fprintf(stderr, "[GFXSET] back buffers lost%c", 10); return; }
+    s_d3d.frame_index = s_d3d.swap_chain->lpVtbl->GetCurrentBackBufferIndex(s_d3d.swap_chain);
+    for (u32 i = 0; i < FRAME_COUNT; i++) s_d3d.fence_values[i] = fv;
+}
+/* A plain swap chain on the game's window. The old one must be gone: a window takes only one of this kind, and the driver
+ * may need a moment to let go of it. */
+static int swapchain_plain(void)
+{
+    IDXGIFactory4* f = NULL;
+    if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void**)&f))) return 0;
+    DXGI_SWAP_CHAIN_DESC1 d = {0};
+    d.Width = BBW; d.Height = BBH; d.Format = DXGI_FORMAT_R8G8B8A8_UNORM; d.SampleDesc.Count = 1;
+    d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; d.BufferCount = s_nbuf; d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    if (s_tearing_ok) d.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    IDXGISwapChain1* sc1 = NULL; HRESULT hr = E_FAIL;
+    for (int k = 0; k < 40; k++) {
+        hr = f->lpVtbl->CreateSwapChainForHwnd(f, (IUnknown*)s_d3d.cmd_queue, s_d3d.hwnd, &d, NULL, NULL, &sc1);
+        if (SUCCEEDED(hr)) break;
+        sc1 = NULL; Sleep(25);
+    }
+    if (sc1) {
+        f->lpVtbl->MakeWindowAssociation(f, s_d3d.hwnd, DXGI_MWA_NO_ALT_ENTER);
+        hr = sc1->lpVtbl->QueryInterface(sc1, &IID_IDXGISwapChain3, (void**)&s_d3d.swap_chain);
+        sc1->lpVtbl->Release(sc1);
+    }
+    f->lpVtbl->Release(f);
+    if (FAILED(hr)) { s_d3d.swap_chain = NULL; fprintf(stderr, "[GFXSET] no new swap chain (0x%08lX)%c", (unsigned long)hr, 10); }
+    return SUCCEEDED(hr);
+}
+/* render thread and GPU idle */
+static void fg_leave(void)
+{
+    rsx_dlss_fg_stop();
+    wait_for_gpu();
+    const u64 fv = s_d3d.fence_values[s_d3d.frame_index];
+    back_buffers_drop();
+    rsx_dlss_fg_destroy();
+    const unsigned long left = s_d3d.swap_chain->lpVtbl->Release(s_d3d.swap_chain); s_d3d.swap_chain = NULL;
+    if (left) fprintf(stderr, "[GFXSET] the frame generation swap chain is still held %lu times%c", left, 10);
+    s_fg_proxy = 0; s_fg_rates_have = 0; { extern void uiov_fg_rates(double fg_fps, double out_fps, int valid); uiov_fg_rates(0.0, 0.0, 0); }
+    swapchain_plain();
+    back_buffers_take(fv);
+}
+static void fg_enter(void)
+{
+    const u64 fv = s_d3d.fence_values[s_d3d.frame_index];
+    back_buffers_drop();
+    const int r = rsx_dlss_wrap_swapchain((void**)&s_d3d.swap_chain, s_d3d.cmd_queue);
+    s_fg_proxy = r > 0;
+    if (r < 0) { s_d3d.swap_chain = NULL; swapchain_plain(); }   /* ours went, AMD's did not come */
+    back_buffers_take(fv);
+}
+#endif
 static void gfx_res_apply(void)
 {
     const struct { float rs, os; u32 w, h, ow, oh; } o = { s_res_scale, s_out_scale, s_bbw, s_bbh, s_outw, s_outh };
@@ -278,6 +343,14 @@ static void gfx_res_apply(void)
     shared_depth_make();
     s_gs_pend |= GS_SAMP;
 }
+/* Without a swap chain there is no picture any more: start again, with the settings as last saved (the open menu saves on closing). */
+static void gfx_lost(void)
+{
+    extern int (*g_game_restart_fn)(void);
+    fprintf(stderr, "[GFXSET] no picture any more -- restarting the game%c", 10); fflush(stderr);
+    if (g_game_restart_fn) g_game_restart_fn();
+    ExitProcess(0);
+}
 static __declspec(noinline) void gfxset_tick(void)
 {
     shadow_dist_tick(); shadow_cull_tick();
@@ -292,6 +365,11 @@ static __declspec(noinline) void gfxset_tick(void)
     const double t0 = perf_now();
     InterlockedAnd(&s_gs_pend, ~p);
     rf_wait_idle(); wait_for_gpu();
+#ifdef PS3RECOMP_DLSS
+    const int fg_was = rsx_dlss_fg_on();
+    if (fg_was && (p & (GS_FG | GS_RES | GS_BUFS))) fg_leave();
+    if (s_gs_lost) { gfx_lost(); return; }
+#endif
     if (p & GS_SHADOW) {
         const int on = s_gs_shadows;
         if (on >= 0) { s_shadows_v = on; s_shadow_lit_v = on ? s_gs_lit0 : 1; }
@@ -306,19 +384,19 @@ static __declspec(noinline) void gfxset_tick(void)
     }
     if (p & GS_RES) { gfx_res_apply(); p |= InterlockedAnd(&s_gs_pend, ~GS_SAMP) & GS_SAMP; }
     if (p & GS_SAMP) samp_rebuild();
+#ifdef PS3RECOMP_DLSS
+    if (p & (GS_FG | GS_RES | GS_BUFS)) {
+        rsx_dlss_fg_want(s_gs_fg);
+        if (s_gs_fg && !rsx_dlss_fg_on()) fg_enter();
+        if (s_gs_lost) { gfx_lost(); return; }
+        if (fg_was != rsx_dlss_fg_on()) fprintf(stderr, "[GFXSET] frame generation %s%c", rsx_dlss_fg_on() ? "on" : "off", 10);
+    }
+#endif
     flush_graveyard();
     fprintf(stderr, "[GFXSET] switched (%ld) in %.1f ms: render %ux%u, output %ux%u%c", (long)p, (perf_now() - t0) * 1000.0, RBW, RBH, BBW, BBH, 10);
 }
 
 /* The menu (render thread). boot: the values the game started with -- only what start-up does not read by itself. */
-int rsx_gfxset_fixed(void)   /* 1 = resolution and upscaler wait for a restart */
-{
-#ifdef PS3RECOMP_DLSS
-    return rsx_dlss_fg_on();
-#else
-    return 0;
-#endif
-}
 void rsx_gfxset(const char* key, const char* v, int boot)
 {
     if (!key || !v) return;
@@ -332,11 +410,11 @@ void rsx_gfxset(const char* key, const char* v, int boot)
         if (boot) s_shd_dim = s_gs_shdim; else if (s_gs_shdim != s_shd_dim) InterlockedOr(&s_gs_pend, GS_SHADOW); }
     else if (boot) return;
     else if (!strcmp(key, "SHADOWS")) { const int on = atoi(v) != 0; if (on != shadows_on() || (s_gs_pend & GS_SHADOW)) { s_gs_shadows = on; InterlockedOr(&s_gs_pend, GS_SHADOW); } }
-    else if (!strcmp(key, "BACK_BUFFERS")) { if (rsx_gfxset_fixed()) return; s_gs_nbuf = atoi(v) == 2 ? 2u : 3u; InterlockedOr(&s_gs_pend, GS_BUFS); }
+    else if (!strcmp(key, "BACK_BUFFERS")) { s_gs_nbuf = atoi(v) == 2 ? 2u : 3u; InterlockedOr(&s_gs_pend, GS_BUFS); }
     else if (!strcmp(key, "TEX_ANISO")) { int a = atoi(v); if (a > 16) a = 16; if (a != s_samp_fa && s_samp_fa != -2) { s_samp_fa = a; InterlockedOr(&s_gs_pend, GS_SAMP); } }
     else if (!strcmp(key, "TEX_MIPS")) { const float m = atoi(v) ? D3D12_FLOAT32_MAX : 0.0f; if (m != s_samp_maxlod) { s_samp_maxlod = m; InterlockedOr(&s_gs_pend, GS_SAMP); } }
+    else if (!strcmp(key, "FSR_FG")) { const int on = atoi(v) != 0; if (on != s_gs_fg) { s_gs_fg = on; InterlockedOr(&s_gs_pend, GS_FG); } }
     else if (!strcmp(key, "RES_SCALE") || !strcmp(key, "UPSCALER")) {
-        if (rsx_gfxset_fixed()) return;
         if (key[0] == 'R') { const float k = (float)atof(v); if (fabsf(k - s_gs_rs) < 0.01f) return; s_gs_rs = s_gs_res = k; }
         else { if (!strcmp(s_gs_up, v)) return; snprintf(s_gs_up, sizeof s_gs_up, "%s", v); }
         s_gs_res_ms = GetTickCount64(); InterlockedOr(&s_gs_pend, GS_RES);
@@ -350,6 +428,7 @@ static void gfxset_boot(void)
     { const char* e = getenv("UPSCALER"); snprintf(s_gs_up, sizeof s_gs_up, "%s", e ? e : ""); }
     s_gs_rs = s_gs_res = s_out_scale > 1.0f ? s_out_scale : s_res_scale;
     s_gs_lit0 = shadow_lit_on();
+    { const char* e = getenv("FSR_FG"); s_gs_fg = e && *e && *e != '0' && _stricmp(e, "off") != 0; }
     if (!shadows_on()) s_shadow_lit_v = 1;   /* no shadow maps = everything lit, not the leftover of another texture */
     if (g_rsx_dist_blur != 0.0f || s_gs_shdist != 1.0f || s_shd_dim != 1024u)
         fprintf(stderr, "[GFXSET] distance blur %.0f (0 game, 1 no haze, 2 off), shadow distance x%.2f, shadow maps %u%c", g_rsx_dist_blur, s_gs_shdist, s_shd_dim, 10);

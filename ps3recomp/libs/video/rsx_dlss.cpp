@@ -1747,6 +1747,37 @@ void fg_frame(ID3D12GraphicsCommandList* cl, int ran)
 } // namespace
 #endif
 
+/* Frame generation off while the game runs, in two steps (rsx_gfxset.h fg_leave): first no more generated pictures and
+ * every one under way shown; then, with the GPU idle and the back buffers given back, AMD's objects go. The caller's own
+ * reference to the proxy is the last one afterwards. */
+extern "C" void rsx_dlss_fg_stop(void)
+{
+#ifdef PS3RECOMP_FFX_FG
+    if (!s_fg_swap) return;
+    if (s_fg) {
+        ffxConfigureDescFrameGeneration c = {};
+        c.header.type = FFX_API_CONFIGURE_DESC_TYPE_FRAMEGENERATION;
+        c.swapChain = s_fg_swap; c.frameGenerationEnabled = false; c.frameID = ++s_fg_frame;
+        const ffxReturnCode_t r = p_ffxConfigure(&s_fg, &c.header);
+        if (r != FFX_API_RETURN_OK) fprintf(stderr, "[FSR] frame generation stop failed (%u)%c", (unsigned)r, 10);
+    }
+    ffxDispatchDescFrameGenerationSwapChainWaitForPresentsDX12 w = {};
+    w.header.type = FFX_API_DISPATCH_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_WAIT_FOR_PRESENTS_DX12;
+    if (s_fg_sc) p_ffxDispatch(&s_fg_sc, &w.header);
+#endif
+}
+extern "C" void rsx_dlss_fg_destroy(void)
+{
+#ifdef PS3RECOMP_FFX_FG
+    if (!s_fg_swap) return;
+    if (s_fg) { p_ffxDestroy(&s_fg, nullptr); s_fg = nullptr; }
+    if (s_fg_sc) { p_ffxDestroy(&s_fg_sc, nullptr); s_fg_sc = nullptr; }
+    s_fg_swap->Release(); s_fg_swap = nullptr;
+    release(s_hudless); s_hudless_ok = 0;   /* made again at the size of then */
+#endif
+}
+extern "C" void rsx_dlss_fg_want(int on) { cfg_load(); g.fg = on && g.backend != 2; }
+
 /* FSR_FG=1: right after the port created its swap chain (before it takes the back buffers), replace it with AMD's
  * frame generation swap chain and create the generation context. *swap3 is the port's IDXGISwapChain3 and must be
  * its only reference: AMD's proxy releases it and makes a new swap chain on the same window. Returns 1 when the
@@ -1756,7 +1787,7 @@ extern "C" int rsx_dlss_wrap_swapchain(void** swap3, ID3D12CommandQueue* queue)
     cfg_load();
 #ifdef PS3RECOMP_FFX_FG
     if (!g.fg) return 0;
-    if (!rsx_dlss_active()) { fprintf(stderr, "[FSR] frame generation needs DLSS or FSR on (their depth and motion vectors) -- off%c", 10); return 0; }
+    if (!rsx_dlss_active() || g.backend == 2) { fprintf(stderr, "[FSR] frame generation needs DLSS or FSR on (their depth and motion vectors) -- off%c", 10); return 0; }
     if (!swap3 || !*swap3 || !queue || !ffx_load()) return 0;
     IDXGISwapChain3* sc3 = (IDXGISwapChain3*)*swap3;
     IDXGISwapChain4* sc4 = nullptr;
@@ -1967,7 +1998,7 @@ extern "C" void rsx_dlss_reload(void)
     for (const char* e : k) _putenv_s(e, "");
     const int probe = g.probe;
     g = Cfg(); g_cfg_loaded = 0; cfg_load();
-    g.probe = probe; g.fg = rsx_dlss_fg_on();
+    g.probe = probe;
 }
 
 #include "rsx_hide.inl"   /* scenery behind the last picture */

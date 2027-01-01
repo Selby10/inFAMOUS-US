@@ -628,7 +628,7 @@ volatile int g_set_lod_shadow = -1, g_set_adapt_lod = -1, g_set_anim_lod = -1;
 volatile int g_set_jump_hz = -1;   /* infamous-recomp/main_native.cpp func_00155448_air */
 void rsx_grow_settings(void); int rsx_mem_of(const char* key, const char* v, int* upto); void rsx_mem_line(char* t, size_t cap);   /* rsx_grow.h: storage for drawing */
 void rsx_gfxset(const char* key, const char* v, int boot);   /* rsx_gfxset.h: graphics settings while the game runs */
-int rsx_gfxset_fixed(void);
+int (*g_game_restart_fn)(void) = 0;   /* infamous-recomp/main.cpp: starts the game again once this one has ended; 1 = it will */
 extern volatile int g_win_fullscreen;   /* rsx_d3d12_backend.c window proc (F11) */
 extern volatile int g_ui_tv_pip;   /* rsx_tvpip.h */
 extern volatile int g_fs_cutscene_open; /* runtime/ppu/ppu_fs.cpp: story-cutscene movies open right now */
@@ -665,7 +665,7 @@ static MItem s_mi[] = {
                                                      { "Off", "FSR 1.0 Ultra Quality", "FSR 1.0 Quality", "FSR 1.0 Balanced", "FSR 1.0 Performance" } },
 #endif
 #ifdef PS3RECOMP_FFX_FG   /* not in a normal build: PS3RECOMP_FSR_FG in CMakeLists.txt */
-    { "FSR_FG",          "Frame Generation",   1, 2, { "0", "1" }, { "Off", "On (FSR)" } },
+    { "FSR_FG",          "Frame Generation",   0, 2, { "0", "1" }, { "Off", "On (FSR)" } },
 #endif
     { "PRESENT_VSYNC",   "VSync",              0, 2, { "0", "1" }, { "Off", "On" } },
     { "BACK_BUFFERS",    "Buffering",          0, 2, { "3", "2" }, { "Triple", "Double" } },
@@ -733,7 +733,7 @@ static MItem s_mi[] = {
 #define MOD_0 (MI_N - MOD_N)      /* first row of the Mods tab */
 int rsx_pm_count(void); const char* rsx_pm_name(int i); const char* rsx_pm_envkey(int i); void rsx_pm_set(int i, int on);
 int rsx_pm_info(int i, int* total, int* found, int* other); const char* rsx_pm_above(int i, int* n);
-enum { MR_RESET = MI_N, MR_RESUME = MI_N + 1, MR_QUIT = MI_N + 2, MR_N = MI_N + 3 };   /* local: + Reset to Defaults */
+enum { MR_RESET = MI_N, MR_RESTART = MI_N + 1, MR_RESUME = MI_N + 2, MR_QUIT = MI_N + 3, MR_N = MI_N + 4 };   /* local: + Reset to Defaults, Restart Game (only when a setting waits for it) */
 static int s_menu_inited, s_menu_sel, s_menu_confirm, s_menu_csel, s_restart_note;
 static ULONGLONG s_menu_t_open;
 static unsigned s_menu_prev;
@@ -750,7 +750,7 @@ static float s_tab_r[TAB_N][4];
 static float s_trk_x0[MR_N], s_trk_x1[MR_N];   /* slider tracks of the last layout (0 = not a slider) */
 static int mi_live_gfx(const char* k)   /* the graphics settings rsx_gfxset.h switches while the game runs */
 {
-    static const char* const g[] = { "RES_SCALE", "UPSCALER", "SHADOWS", "SHADOW_RES", "SHADOW_DIST", "DIST_BLUR", "DIST_FOG", "COLOR_FILTER", "BLOOM", "CUTSCENE_BARS", "TEX_ANISO", "TEX_MIPS", "BACK_BUFFERS" };
+    static const char* const g[] = { "RES_SCALE", "UPSCALER", "SHADOWS", "SHADOW_RES", "SHADOW_DIST", "DIST_BLUR", "DIST_FOG", "COLOR_FILTER", "BLOOM", "CUTSCENE_BARS", "TEX_ANISO", "TEX_MIPS", "BACK_BUFFERS", "FSR_FG" };
     for (int i = 0; i < (int)(sizeof g / sizeof g[0]); i++) if (!strcmp(k, g[i])) return 1;
     return 0;
 }
@@ -767,10 +767,9 @@ static int mi_tab(int i)
     return TAB_GENERAL;
 }
 static int tab_side(int t) { return t == TAB_VIDEO || t == TAB_GRAPHICS || t == TAB_EFFECTS || t == TAB_MODS; }
-static int mi_restart(int i)   /* resolution and upscaler wait for the next start while FSR frame generation runs */
-{
-    return s_mi[i].restart || ((!strcmp(s_mi[i].key, "RES_SCALE") || !strcmp(s_mi[i].key, "UPSCALER") || !strcmp(s_mi[i].key, "BACK_BUFFERS")) && rsx_gfxset_fixed());
-}
+static int mi_restart(int i) { return s_mi[i].restart; }
+static int s_mi_start[MI_N];   /* what the game started with */
+static int restart_due(void) { for (int i = 0; i < MOD_0; i++) if (mi_restart(i) && s_mi[i].cur != s_mi_start[i]) return 1; return 0; }
 /* a few lines under the rows of the Video and Graphics tabs, for the selected one */
 static const char* mi_help(int i)
 {
@@ -784,7 +783,7 @@ static const char* mi_help(int i)
         { "FIELD_OF_VIEW",   "How much you see around Cole while you play and aim. Cutscenes keep their own. Wider costs a little CPU and GPU time." },
         { "LOW_LATENCY",     "Starts each frame as late as possible, so the picture follows the controller sooner. Helps most without a frame rate limit when the GPU is the bottleneck." },
         { "MEM_FULL",        "As Needed takes memory when a scene needs it; the first time in a heavy place that can stutter for a moment. Reserved takes enough for the heaviest places at once and keeps it." },
-        { "FSR_FG",          "AMD frame generation: one made-up frame between two real ones." },
+        { "FSR_FG",          "AMD frame generation: one made-up frame between two real ones. Needs DLSS or FSR (not FSR 1.0) chosen under Upscaling." },
         { "SHADOWS",         "Off puts everything in full light. Only for comparing or very weak GPUs." },
         { "SHADOW_RES",      "Finer shadows: thin things like power lines keep theirs. Costs GPU time." },
         { "SHADOW_DIST",     "Sharper shadows reach further out. The nearer ones get coarser by the same factor, so raise Shadow Quality too. Costs CPU time." },
@@ -841,7 +840,7 @@ static int menu_rows(int* out)
 {
     int n = 0;
     for (int i = 0; i < MI_N; i++) if (mi_tab(i) == s_menu_tab) out[n++] = i;
-    out[n++] = MR_RESET; out[n++] = MR_RESUME; out[n++] = MR_QUIT;
+    out[n++] = MR_RESET; if (restart_due()) out[n++] = MR_RESTART; out[n++] = MR_RESUME; out[n++] = MR_QUIT;
     return n;
 }
 static void menu_set_tab(int t)
@@ -934,7 +933,7 @@ static void menu_init(HWND hwnd)
         int k = mi_match(m, ev);
         s_mi_own[i] = k < 0 && ((ev && *ev) || mi_live_gfx(m->key) || mi_tab(i) == TAB_GRAPHICS);   /* also: not set at all -- the graphics start as they are */
         if (k < 0) k = mi_default(i);   /* not set: show the built-in default */
-        m->cur = m->saved = k;
+        m->cur = m->saved = s_mi_start[i] = k;
     }
     /* live settings from settings.ini take effect now (restart ones were read at startup) */
     { FILE* f = fopen(settings_path(), "r");
@@ -986,7 +985,7 @@ static void menu_change(int i, int d, HWND hwnd)
     if (m->cur == was) return;
     s_mi_own[i] = 0;
     menu_apply(i, hwnd);
-    if (mi_restart(i)) s_restart_note = 1;
+    s_restart_note = restart_due();
     fprintf(stderr, "[settings] %s = %s%s\n", m->key, m->val[m->cur], mi_restart(i) ? " (after restart)" : "");
 }
 /* virtual-px mouse position; 0 if the cursor is not over the game window */
@@ -1089,8 +1088,10 @@ static int menu_tick(HWND hwnd, unsigned bbw, unsigned bbh)
                       s_menu_csel = i; if (lb && !clb_was) dn |= IN_OK; }
           clb_was = lb; }
         if (dn & IN_OK) {
+            if (s_menu_csel == 0 && s_menu_confirm == 2 && !(g_game_restart_fn && g_game_restart_fn())) {
+                fprintf(stderr, "[settings] Restart Game: could not start it again\n"); s_menu_confirm = 0; return 1; }
             if (s_menu_csel == 0) {   /* Quit: the v189c window-close path ends the process */
-                fprintf(stderr, "[settings] Quit Game\n");
+                fprintf(stderr, "[settings] %s Game\n", s_menu_confirm == 2 ? "Restart" : "Quit");
                 menu_close();
                 if (hwnd) PostMessageA(hwnd, WM_CLOSE, 0, 0);
                 return 0;
@@ -1119,7 +1120,7 @@ static int menu_tick(HWND hwnd, unsigned bbw, unsigned bbh)
         } else if (dn & IN_OK) {
             if (s_menu_sel == MR_RESET) menu_reset_tab(hwnd);
             if (s_menu_sel == MR_RESUME) { menu_close(); return 0; }
-            if (s_menu_sel == MR_QUIT) { s_menu_confirm = 1; s_menu_csel = 1; }
+            if (s_menu_sel == MR_QUIT || s_menu_sel == MR_RESTART) { s_menu_confirm = s_menu_sel == MR_RESTART ? 2 : 1; s_menu_csel = s_menu_confirm == 2 ? 0 : 1; }
         }
         if (dn & (IN_BACK | IN_SELECT)) { menu_close(); return 0; }
     }
@@ -1151,7 +1152,7 @@ static int menu_tick(HWND hwnd, unsigned bbw, unsigned bbh)
               else if (lb && !lb_was) { if (r < MI_N) menu_change(r, +1, hwnd);
                                    else if (r == MR_RESET) menu_reset_tab(hwnd);
                                    else if (r == MR_RESUME) { s_last = pt; lb_was = lb; menu_close(); return 0; }
-                                   else { s_menu_confirm = 1; s_menu_csel = 1; } }
+                                   else { s_menu_confirm = r == MR_RESTART ? 2 : 1; s_menu_csel = s_menu_confirm == 2 ? 0 : 1; } }
               if (rb && !rb_was && r < MI_N) menu_change(r, -1, hwnd);
           }
           s_last = pt;
@@ -1297,7 +1298,7 @@ static void build_menu(void)
             value_draw(s_mi_own[r] && getenv(m->key) && *getenv(m->key) ? getenv(m->key) : vn, x1, y, lsz, on, on ? wt : gr);
             }
         } else {
-            const char* t = r == MR_RESET ? "Reset to Defaults" : r == MR_RESUME ? "Back" : "Quit Game";
+            const char* t = r == MR_RESET ? "Reset to Defaults" : r == MR_RESTART ? "Restart Game" : r == MR_RESUME ? "Back" : "Quit Game";
             text_draw(t, (int)strlen(t), x0, y, lsz, col);
         }
         y += rh;
@@ -1307,7 +1308,7 @@ static void build_menu(void)
     if (*foot) text_draw(foot, (int)strlen(foot), cx - text_width(foot, (int)strlen(foot), fsz) * 0.5f, bot - mix(34.0f, 26.0f, sl), fsz, gr);
     int tab_rs = 0; for (int i = 0; i < MI_N; i++) if (mi_tab(i) == s_menu_tab && mi_restart(i)) tab_rs = 1;   /* local: tabs */
     const int note = s_restart_note && tab_rs;
-    if (note) { const char* n = "Settings marked (restart) apply the next time the game starts.";
+    if (note) { const char* n = "The new language needs a restart: choose Restart Game.";
         float y2[4]; rgba(y2, 1.0f, 0.82f, 0.35f, 1); text_draw(n, (int)strlen(n), cx - text_width(n, (int)strlen(n), fsz) * 0.5f, bot - mix(62.0f, 48.0f, sl), fsz, y2); }
     if (sl > 0.5f && !s_menu_confirm && !(note && s_menu_sel < MI_N && mi_restart(s_menu_sel))) {   /* what the selected setting does */
         const char* t = mi_help(s_menu_sel); float hc[4]; rgba(hc, 0.85f, 0.88f, 0.92f, (sl - 0.5f) * 2.0f);
@@ -1322,11 +1323,11 @@ confirm:
         const float by0 = UIOV_VW_H * 0.5f - 80.0f, by1 = UIOV_VW_H * 0.5f + 80.0f;
         rgba(c1, 0.02f, 0.02f, 0.03f, 0.95f); rect(0, by0, s_vw, by1, c1, c1, 0);
         rect(lx0, by0, lx1, by0 + 2, bl, bl, 0); rect(lx0, by1 - 2, lx1, by1, bl, bl, 0);
-        const char* q = "Quit the game? Unsaved progress will be lost.";
+        const char* q = s_menu_confirm == 2 ? "Restart the game now? Unsaved progress will be lost." : "Quit the game? Unsaved progress will be lost.";
         text_draw(q, (int)strlen(q), qx - text_width(q, (int)strlen(q), 28.0f) * 0.5f, by0 + 26.0f, 28.0f, wt);
-        const char* yn[2] = { "Quit", "Cancel" };
+        const char* yn[2] = { s_menu_confirm == 2 ? "Restart" : "Quit", "Cancel" };
         for (int i = 0; i < 2; i++) {
-            float bx = qx + (i ? 60.0f : -60.0f - text_width(yn[0], 4, 28.0f));
+            float bx = qx + (i ? 60.0f : -60.0f - text_width(yn[0], (int)strlen(yn[0]), 28.0f));
             const float* cc = (i == s_menu_csel) ? wt : gr;
             text_draw(yn[i], (int)strlen(yn[i]), bx, by1 - 62.0f, 28.0f, cc);
             s_cbtn[i][0] = bx - 16; s_cbtn[i][1] = by1 - 70.0f; s_cbtn[i][2] = bx + text_width(yn[i], (int)strlen(yn[i]), 28.0f) + 16; s_cbtn[i][3] = by1 - 18.0f;
