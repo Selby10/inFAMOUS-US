@@ -109,7 +109,7 @@ def encode(job):
     path, m, most, like, times = job; cs, fn, w, h, t = int(m[1], 16), int(m[2], 16), int(m[3]), int(m[4]), int(m[5]); f = {1: 0x86, 3: 0x87, 5: 0x88}[t]
     im = Image.open(path).convert('RGBA')
     if im.width * h != im.height * w or im.width < w: return None, '%s: %dx%d is not a larger %dx%d' % (os.path.basename(path), *im.size, w, h)
-    if like:
+    if like and os.path.basename(os.path.dirname(path)) != 'redone':   # a redone one is used as it is: matching would bring back a blurred trace of what was there
         o = os.path.join(like, m[0] + '.png')
         if os.path.exists(o):
             im, bad = match(im, Image.open(o).convert('RGBA'))

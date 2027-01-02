@@ -73,7 +73,8 @@ class Work:
 
     @functools.lru_cache(maxsize=8)
     def packed(self, name, which, times, stamp):   # as it goes into the pack: colours matched to the game's, then made smaller
-        o = Image.open(self.src[name]).convert('RGBA'); im, _ = hp.match(Image.open(self.file(name, which)).convert('RGBA'), o)
+        o = Image.open(self.src[name]).convert('RGBA'); im = Image.open(self.file(name, which)).convert('RGBA')
+        if which != '3': im, _ = hp.match(im, o)   # a redone one is used as it is
         while im.width > times * o.width: im = hp.premul_half(im)
         return im
 
