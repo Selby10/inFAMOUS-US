@@ -8,7 +8,8 @@ Opens a page in the browser. Nothing leaves this PC: it listens on this PC only.
   keep   always the game's own picture
   neither no enlarged one is good enough: the game's own is used until a better one is in work folder/redone (same file name)
   work   the same, from before there were two to choose from: Real-ESRGAN's is used once it is made, and the page asks again
-hd_textures.py follows them the next time it writes the packs. With <game folder>, photos taken while an HD pack is on can be picked:
+Notes (what a sign says, what to change) are for whoever makes the better one: work folder/review-notes.json.
+hd_textures.py follows the marks the next time it writes the packs. With <game folder>, photos taken while an HD pack is on can be picked:
 the page then shows only what was on screen (the game lists it in photos/pictures, a folder this tool makes)."""
 import functools, io, json, os, sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,7 +34,7 @@ class Work:
         if not self.src: sys.exit('No pictures in %s - run make-hd-textures.ps1 first' % (self.root / 'originals'))
         whole = self.root / 'originals' / 'all'; self.group = {}
         for d in [whole] if (whole / 'done.txt').exists() else found: self.group.update(hd.groups(d, self.root))
-        self.lock = threading.Lock(); self.marks = self.read('review.json'); self.score = self.read('review-scores.json')
+        self.lock = threading.Lock(); self.marks = self.read('review.json'); self.notes = self.read('review-notes.json'); self.score = self.read('review-scores.json')
         self.own = hd.redrawn()
         if self.game and (self.game / 'photos').is_dir(): (self.game / 'photos' / 'pictures').mkdir(exist_ok=True)
 
@@ -50,6 +51,12 @@ class Work:
             else: self.marks.pop(name, None)
             self.write('review.json', self.marks)
 
+    def note(self, name, text):
+        with self.lock:
+            if text: self.notes[name] = text
+            else: self.notes.pop(name, None)
+            self.write('review-notes.json', self.notes)
+
     def photos(self):
         d = self.game / 'photos' / 'pictures' if self.game else None
         if not d or not d.is_dir(): return {}
@@ -59,7 +66,7 @@ class Work:
 
     def list(self):
         have = {f.name for f in self.big.glob('*.png')}; second = {f.name for f in self.big2.glob('*.png')}; f = self.big / 'left alone.txt'; alone = (set(f.read_text().split()) if f.exists() else set()) | {n for n in self.src if n[:25] in self.own}; redone = {f.name for f in self.redone.glob('*.png')} if self.redone.is_dir() else set()
-        return {'pics': [[n, n in have, self.marks.get(n, ''), self.score.get(n, -1), n in redone, n in second, n in alone, self.group.get(n, '')] for n in sorted(self.src)], 'photos': self.photos()}
+        return {'pics': [[n, n in have, self.marks.get(n, ''), self.score.get(n, -1), n in redone, n in second, n in alone, self.group.get(n, ''), self.notes.get(n, '')] for n in sorted(self.src)], 'photos': self.photos()}
 
     def file(self, name, which):   # which: 1 PBRify, 2 Real-ESRGAN, 3 made again
         return {'2': self.big2, '3': self.redone}.get(which, self.big) / name
@@ -132,11 +139,11 @@ class Page(BaseHTTPRequestHandler):
 
     def do_POST(self):
         w = self.work; body = self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 10000))
-        if not self.ours() or self.headers.get('Content-Type') != 'application/json' or self.path != '/mark': return self.give(b'', 'text/plain', 403)
-        try: d = json.loads(body); n, how = d['n'], d['mark']
+        if not self.ours() or self.headers.get('Content-Type') != 'application/json' or self.path not in ('/mark', '/note'): return self.give(b'', 'text/plain', 403)
+        try: d = json.loads(body); n = d['n']; how = d['mark' if self.path == '/mark' else 'text']
         except (ValueError, KeyError, TypeError): return self.give(b'', 'text/plain', 400)
-        if n not in w.src or how not in MARKS + ('',): return self.give(b'', 'text/plain', 400)
-        w.mark(n, how); self.give(b'{}', 'application/json')
+        if n not in w.src or not isinstance(how, str) or (self.path == '/mark' and how not in MARKS + ('',)): return self.give(b'', 'text/plain', 400)
+        w.mark(n, how) if self.path == '/mark' else w.note(n, how.strip()[:2000]); self.give(b'{}', 'application/json')
 
 
 def main():

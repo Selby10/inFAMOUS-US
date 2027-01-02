@@ -21,10 +21,10 @@ h1{font-size:16px;margin:0 8px 0 0;font-weight:600}label{color:var(--dim);displa
 #msg{position:absolute;right:16px;bottom:16px;max-width:min(420px,45%);display:none;padding:9px 14px;background:#000d;border:1px solid var(--line);border-radius:4px;pointer-events:none}
 .bar .g{display:flex;gap:6px}.bar.low{border:0;border-top:1px solid var(--line);justify-content:center}kbd{font:12px Consolas,monospace;color:var(--dim);margin-left:6px}
 #name{font:13px Consolas,monospace;color:var(--dim)}.m-good.on{background:#1f4a33;border-color:var(--good)}.m-second.on{background:#3d2b5c;border-color:var(--second)}.m-neither.on{background:#57401a;border-color:var(--work)}.m-keep.on{background:#572723;border-color:var(--keep)}
-#empty{grid-column:1/-1;color:var(--dim);padding:60px 20px;text-align:center}
+#note{flex:1 1 320px;max-width:760px;resize:none;height:60px;padding:7px 11px;font:inherit;color:inherit;background:#222935;border:1px solid var(--line);border-radius:4px}#note::placeholder{color:var(--dim)}#empty{grid-column:1/-1;color:var(--dim);padding:60px 20px;text-align:center}
 </style></head><body>
 <header><h1>Texture review</h1>
-<label>Show <select id="show"><option value="un">Not marked yet</option><option value="all">All</option><option value="neither">Needs work</option><option value="keep">Keep original</option><option value="good">PBRify is better</option><option value="second">Real-ESRGAN is better</option></select></label>
+<label>Show <select id="show"><option value="un">Not marked yet</option><option value="all">All</option><option value="neither">Needs work</option><option value="keep">Keep original</option><option value="note">With a note</option><option value="good">PBRify is better</option><option value="second">Real-ESRGAN is better</option></select></label>
 <label>Kind <select id="kind"><option value="check">Worth checking</option><option value="writing">Writing</option><option value="faces">Faces and people</option><option value="soft">Glows, smoke, soft shapes</option><option value="rest">Walls, ground and the rest</option><option value="">Every kind</option></select></label>
 <label>From <select id="photo"><option value="">the whole game</option></select></label>
 <label>Order <select id="order"><option value="score">Most altered first</option><option value="size">Largest first</option><option value="name">By name</option></select></label>
@@ -35,27 +35,27 @@ h1{font-size:16px;margin:0 8px 0 0;font-weight:600}label{color:var(--dim);displa
 <div class="bar"><button id="back">Back<kbd>Esc</kbd></button><span class="g"><button id="prev" aria-label="Previous picture">&#9664;</button><button id="next" aria-label="Next picture">&#9654;</button></span><span id="pos"></span><span id="name"></span>
 <span class="g" style="margin-left:auto"><button id="ver" title="Which one the slider shows">PBRify<kbd>V</kbd></button></span><span class="g"><button id="wipe">Slider</button><button id="side">Side by side</button></span><span class="g"><button id="x4">4K pack</button><button id="x2">1080p pack</button></span><button id="mode" title="Colours, see-through, or only the extra layer (shine or transparency)">Colours<kbd>T</kbd></button><button id="fit">Fit<kbd>F</kbd></button></div>
 <div id="stage"><div class="pane" id="pa"><img id="old" alt="The game's picture"></div><div class="pane" id="pb"><img id="new" alt="Enlarged with PBRify"></div><div class="pane" id="pc"><img id="alt" alt="Enlarged with Real-ESRGAN"></div><div id="cut"></div><span class="tag" id="ta" style="left:10px">Original</span><span class="tag" id="tb">PBRify</span><span class="tag" id="tc">Real-ESRGAN</span><div id="msg"></div></div>
-<div class="bar low"><button class="m-good" data-m="good">PBRify is better<kbd>1</kbd></button><button class="m-second" data-m="second">Real-ESRGAN is better<kbd>2</kbd></button><button class="m-neither" data-m="neither">Neither, needs work<kbd>3</kbd></button><button class="m-keep" data-m="keep">Keep original<kbd>4</kbd></button><button data-m="">Clear<kbd>0</kbd></button></div>
+<div class="bar low"><button class="m-good" data-m="good">PBRify is better<kbd>1</kbd></button><button class="m-second" data-m="second">Real-ESRGAN is better<kbd>2</kbd></button><button class="m-neither" data-m="neither">Neither, needs work<kbd>3</kbd></button><button class="m-keep" data-m="keep">Keep original<kbd>4</kbd></button><button data-m="">Clear<kbd>0</kbd></button><textarea id="note" maxlength="2000" aria-label="Note" placeholder="Note, if you like (N): what the sign says, or what to change"></textarea><span id="saved" role="status" style="color:var(--dim);min-width:72px"></span></div>
 </section>
 <script>
 const $=i=>document.getElementById(i),PER=120,MARK={good:'PBRify',second:'ESRGAN',work:'Look again',neither:'Needs work',keep:'Original'},MODES=[['c','Colours'],['t','See-through'],['a','Extra layer']];
 let pics=[],photos={},cur=[],page=0,at=-1,side=true,x=4,mode=0,ver=1,z=1,px=0,py=0,cut=.5;
 const size=n=>n.split('_')[2],area=n=>size(n).split('x').reduce((a,b)=>a*b,1);
 async function load(keep){let d;try{d=await(await fetch('/list')).json()}catch(e){$('count').textContent='Not connected: is the PowerShell window still open?';return}
- pics=d.pics.map(p=>({n:p[0],have:p[1],mark:p[2],score:p[3],redone:p[4],second:p[5],alone:p[6],kind:p[7]}));photos=d.photos;const was=$('photo').value;$('photo').length=1;
+ pics=d.pics.map(p=>({n:p[0],have:p[1],mark:p[2],score:p[3],redone:p[4],second:p[5],alone:p[6],kind:p[7],note:p[8]}));photos=d.photos;const was=$('photo').value;$('photo').length=1;
  for(const k in photos)if(photos[k].length)$('photo').add(new Option(k.replace('inFamous ','Photo ').replace('.png','')+' ('+photos[k].length+')',k));$('photo').value=photos[was]?was:'';pick(keep)}
 function pick(keep){const s=$('show').value,f=$('find').value.trim().toLowerCase(),o=$('order').value,g=$('kind').value,ph=photos[$('photo').value],set=ph&&new Set(ph);
- cur=pics.filter(p=>(!set||set.has(p.n))&&(!f||p.n.toLowerCase().includes(f))&&(!g||(!p.alone&&(g=='check'?p.kind||p.mark=='work':g=='rest'?!p.kind:p.kind==g)))&&(s=='all'||(s=='un'?(!p.mark||p.mark=='work')&&!p.alone:p.mark==s)));
+ cur=pics.filter(p=>(!set||set.has(p.n))&&(!f||p.n.toLowerCase().includes(f))&&(!g||(!p.alone&&(g=='check'?p.kind||p.mark=='work':g=='rest'?!p.kind:p.kind==g)))&&(s=='all'||(s=='un'?(!p.mark||p.mark=='work')&&!p.alone:s=='note'?p.note:p.mark==s)));
  cur.sort((a,b)=>o=='score'?b.have-a.have||b.score-a.score:o=='size'?area(b.n)-area(a.n):0);if(!keep)page=0;draw()}
 function draw(){const n=Math.max(1,Math.ceil(cur.length/PER));page=Math.min(page,n-1);const g=$('grid');g.textContent='';
  cur.slice(page*PER,(page+1)*PER).forEach((p,i)=>{const b=document.createElement('button'),m=document.createElement('img'),s=document.createElement('span'),t=document.createElement('b');b.className='pic '+p.mark+(p.have||p.redone||p.alone?'':' wait');
-  m.loading='lazy';m.alt=p.n;m.src='/thumb?n='+encodeURIComponent(p.n);s.textContent=size(p.n);t.textContent=p.redone?'Redone':p.mark?MARK[p.mark]:p.alone?'left as is':p.have?'':'not ready yet';s.append(t);b.append(m,s);b.onclick=()=>open(page*PER+i);g.append(b)});
+  m.loading='lazy';m.alt=p.n;m.src='/thumb?n='+encodeURIComponent(p.n);s.textContent=size(p.n);s.textContent+=p.note?' \u270e':'';t.textContent=p.redone?'Redone':p.mark?MARK[p.mark]:p.alone?'left as is':p.have?'':'not ready yet';s.append(t);b.append(m,s);b.onclick=()=>open(page*PER+i);g.append(b)});
  if(!cur.length){const e=document.createElement('div');e.id='empty';e.textContent='No pictures match. Change Show, Kind, From or Find.';g.append(e)}
  const c=k=>pics.filter(p=>p.mark==k).length,al=pics.filter(p=>p.alone).length,left=cur.filter(p=>!p.mark||p.mark=='work').length;$('count').textContent=`${cur.length} listed here, ${left} without a mark. Whole game: ${pics.filter(p=>p.have).length} of ${pics.length-al} enlarged so far, ${al} left as they are on purpose`;
  $('pg').textContent=`Page ${page+1} of ${n}`;$('prevp').disabled=!page;$('nextp').disabled=page>=n-1}
 const url=(k,p,v)=>`/${k}?n=${encodeURIComponent(p.n)}&x=${x}&m=${MODES[mode][0]}&v=${v||0}`,first=p=>p.redone?3:p.have?1:0;
 function put(i,src){const e=$(i);e.style.visibility='hidden';if(src)e.src=src;else e.removeAttribute('src')}
-function open(i,same){if(i<0||i>=cur.length)return;at=i;const p=cur[i];$('view').classList.add('open');$('old').src=url('old',p);if(!same)ver=p.redone||p.mark=='good'||!p.second?1:p.mark=='second'||p.kind?2:1;
+function open(i,same){if(i<0||i>=cur.length)return;keep();at=i;const p=cur[i];if(!same){$('note').value=p.note;$('saved').textContent=p.note?'Saved':''}$('view').classList.add('open');$('old').src=url('old',p);if(!same)ver=p.redone||p.mark=='good'||!p.second?1:p.mark=='second'||p.kind?2:1;
  put('new',first(p)&&url('new',p,first(p)));put('alt',p.second&&url('new',p,2));
  msg(p.alone?'Left as it is on purpose: it holds light directions, or it is a button prompt the port draws itself.':first(p)?(p.second?'':'Real-ESRGAN\u2019s version is not made yet.'):'Not enlarged yet.');
  $('name').textContent=p.n;$('pos').textContent=`${i+1} of ${cur.length}`;marks();if(!same)fit();else place();const q=cur[i+1];if(q&&q.have)setTimeout(()=>{if(at==i){new Image().src=url('new',q,first(q));if(q.second)new Image().src=url('new',q,2)}},600)}
@@ -63,6 +63,8 @@ function msg(t){$('msg').textContent=t;$('msg').style.display=t?'block':'none'}
 for(const i of['new','alt']){$(i).onload=()=>$(i).style.visibility='';$(i).onerror=()=>{if($(i).getAttribute('src'))msg('This picture could not be read.')}}
 function marks(){document.querySelectorAll('[data-m]').forEach(b=>{b.classList.toggle('on',!!b.dataset.m&&b.dataset.m==cur[at].mark);b.disabled=b.dataset.m=='second'&&!cur[at].second});for(const[i,v]of[['wipe',!side],['side',side],['x4',x==4],['x2',x==2]])$(i).classList.toggle('on',v);
  $('ver').firstChild.data=ver==2?'Real-ESRGAN':'PBRify';$('ver').disabled=side||!cur[at].second;$('mode').firstChild.data=MODES[mode][1]}
+let due=0;async function keep(){clearTimeout(due);if(at<0)return;const p=cur[at],t=$('note').value.trim();if(t==p.note)return;const was=p.note;p.note=t;try{const r=await fetch('/note',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({n:p.n,text:t})});if(!r.ok)throw 0;if(cur[at]==p)$('saved').textContent='Saved'}catch(e){p.note=was;$('saved').textContent='Not saved';msg('The note was not saved: is the PowerShell window still open?')}}
+$('note').oninput=()=>{$('saved').textContent='';clearTimeout(due);due=setTimeout(keep,600)};$('note').onblur=keep;
 async function mark(m){const p=cur[at];if(m=='second'&&!p.second)return;try{const r=await fetch('/mark',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({n:p.n,mark:m})});if(!r.ok)throw 0}catch(e){msg('Not saved: is the PowerShell window still open?');return}
  p.mark=m;marks();if(m&&at+1<cur.length)open(at+1)}
 const dim=()=>size(cur[at].n).split('x').map(Number),parts=()=>side?(cur[at].second?3:2):1,box=()=>{const r=$('stage').getBoundingClientRect();return[r.width/parts(),r.height]};
@@ -75,12 +77,12 @@ function place(){const[w,h]=dim(),[W]=box(),full=$('stage').clientWidth,two=cur[
 $('stage').onwheel=e=>{e.preventDefault();const r=$('stage').getBoundingClientRect(),[W]=box();const mx=(e.clientX-r.left)%W,my=e.clientY-r.top;const f=Math.exp(-e.deltaY*.0015),n=Math.min(40,Math.max(.1,z*f));px=mx-(mx-px)*n/z;py=my-(my-py)*n/z;z=n;place()};
 let drag=null;$('stage').onpointerdown=e=>{drag={c:e.target==$('cut'),x:e.clientX,y:e.clientY};$('stage').setPointerCapture(e.pointerId)};
 $('stage').onpointermove=e=>{if(!drag)return;if(drag.c){const r=$('stage').getBoundingClientRect();cut=Math.min(.99,Math.max(.01,(e.clientX-r.left)/r.width))}else{px+=e.clientX-drag.x;py+=e.clientY-drag.y}drag.x=e.clientX;drag.y=e.clientY;place()};$('stage').onpointerup=$('stage').onpointercancel=()=>drag=null;
-function close(){$('view').classList.remove('open');page=Math.floor(Math.max(0,at)/PER);at=-1;draw()}
+function close(){keep();$('view').classList.remove('open');page=Math.floor(Math.max(0,at)/PER);at=-1;draw()}
 const turn=()=>{if(!side&&cur[at].second){ver=3-ver;marks();place()}},look=()=>{mode=(mode+1)%3;open(at,1)};
 $('back').onclick=close;$('prev').onclick=()=>open(at-1);$('next').onclick=()=>open(at+1);$('fit').onclick=fit;$('wipe').onclick=()=>{side=false;marks();fit()};$('side').onclick=()=>{side=true;marks();fit()};$('ver').onclick=turn;$('mode').onclick=look;
 $('x4').onclick=()=>{x=4;open(at,1)};$('x2').onclick=()=>{x=2;open(at,1)};document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>mark(b.dataset.m));
 $('prevp').onclick=()=>{page--;draw();$('grid').scrollTop=0};$('nextp').onclick=()=>{page++;draw();$('grid').scrollTop=0};$('again').onclick=()=>load(1);for(const i of['show','kind','order','photo'])$(i).onchange=()=>pick();$('find').oninput=()=>pick();
 addEventListener('resize',()=>{if(at>=0)fit()});
-addEventListener('keydown',e=>{if(at<0||e.ctrlKey||e.altKey||e.metaKey)return;const k=e.key.toLowerCase(),f={escape:close,arrowleft:()=>open(at-1),arrowright:()=>open(at+1),f:fit,t:look,v:turn,1:()=>mark('good'),2:()=>mark('second'),3:()=>mark('neither'),4:()=>mark('keep'),0:()=>mark('')}[k];if(f){e.preventDefault();f()}});
+addEventListener('keydown',e=>{if(at<0||e.ctrlKey||e.altKey||e.metaKey)return;if(e.target==$('note')){if(e.key=='Escape'||(e.key=='Enter'&&!e.shiftKey)){e.preventDefault();$('note').blur()}return}const k=e.key.toLowerCase(),f={escape:close,arrowleft:()=>open(at-1),arrowright:()=>open(at+1),f:fit,t:look,n:()=>$('note').focus(),v:turn,1:()=>mark('good'),2:()=>mark('second'),3:()=>mark('neither'),4:()=>mark('keep'),0:()=>mark('')}[k];if(f){e.preventDefault();f()}});
 load();
 </script></body></html>
