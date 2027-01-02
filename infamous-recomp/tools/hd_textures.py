@@ -3,7 +3,9 @@
   hd_textures.py <PS3_GAME/USRDIR> <work folder> <mods folder> [--only <text in a pack's name>[,<another>]] [--name <mod name>]
 
 1. reads every different picture out of the game's archives (work folder/originals)
-2. enlarges them 4x with PBRify_UpscalerV4 by Kim2091 (CC0, openmodeldb.info; made for game textures of that time) (work folder/upscaled)
+2. enlarges them 4x with PBRify_UpscalerV4 by Kim2091 (CC0, openmodeldb.info; made for game textures of that time) (work folder/upscaled),
+   and the ones with writing, faces or soft shapes also with RealESRGAN_x4plus by Xintao Wang and others (BSD 3-Clause), which keeps
+   letters, skin and glows cleaner (work folder/upscaled2). texture_review.py shows both; without a mark those groups use the second
 3. writes two mods, "<name> 4K" (4x) and "<name> 1080p" (2x); switch on one of them in Settings > Mods.
 
 It can be stopped at any time and goes on where it was. Pictures that hold directions instead of colours (normal maps) keep the game's own:
@@ -17,6 +19,7 @@ import make_hdpack as hp
 from psarc import Psarc
 
 MODEL = 'https://github.com/Kim2091/Kim2091-Models/releases/download/4x-PBRify_UpscalerV4/4x-PBRify_UpscalerV4.pth'
+MODEL2 = 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth'
 T, P = 128, 16      # a tile, and what it sees beyond its edges
 
 
@@ -95,13 +98,49 @@ class Upscaler:
         return np.clip(o, 0, 1)
 
 
-def upscale(src, out, model):
-    out.mkdir(parents=True, exist_ok=True); files = sorted(src.glob('*.png')); skip = out / 'left alone.txt'
+def softness(path):   # how little fine detail there is for its contrast
+    from PIL import ImageFilter
+    im = Image.open(path).convert('RGB'); a = np.asarray(im, np.float32).mean(-1); b = np.asarray(im.filter(ImageFilter.GaussianBlur(2)), np.float32).mean(-1)
+    return Path(path).name, float(np.abs(a - b).mean() / a.std()) if a.std() > 3 else 1.0
+
+
+def groups(src, work):   # {name: 'writing', 'faces' or 'soft'}
+    from concurrent.futures import ProcessPoolExecutor
+    known = json.loads(Path(__file__).with_name('texture_groups.json').read_text()); words, faces = set(known['writing']), set(known['faces']); f = work / 'softness.json'
+    soft = json.loads(f.read_text()) if f.exists() else {}; todo = [str(p) for p in src.glob('*.png') if p.name not in soft]
+    if todo:
+        with ProcessPoolExecutor(min(os.cpu_count() or 4, 8)) as ex: soft.update(ex.map(softness, todo, chunksize=32))
+        f.write_text(json.dumps(soft))
+    r = {}
+    for p in src.glob('*.png'):
+        g = 'writing' if p.name[:8] in words else 'faces' if p.name[:8] in faces else 'soft' if soft[p.name] < 0.12 else ''
+        if g: r[p.name] = g
+    return r
+
+
+def marked(work): return json.loads((work / 'review.json').read_text()) if (work / 'review.json').exists() else {}   # texture_review.py
+
+
+def chosen(names, work, group):
+    """Which file each picture is made from, as marked in the texture review: {name: file}, and the ones that stay the game's own."""
+    marks = marked(work); pick, own = {}, set()
+    for n in names:
+        m = marks.get(n, ''); redone, second = work / 'redone' / n, work / 'upscaled2' / n
+        if m == 'keep': own.add(n)
+        elif redone.exists(): pick[n] = str(redone)
+        elif m == 'neither': own.add(n)
+        elif (m in ('second', 'work') or (not m and n in group)) and second.exists(): pick[n] = str(second)
+        elif m == 'work': own.add(n)
+    return pick, own
+
+
+def upscale(src, out, model, url=MODEL, only=None, skip=None):
+    out.mkdir(parents=True, exist_ok=True); files = sorted(src.glob('*.png')); skip = skip or out / 'left alone.txt'
     left = set(skip.read_text().split()) if skip.exists() else set()
-    own = redrawn(); todo = [f for f in files if f.name not in left and f.name[:25] not in own and not (out / f.name).exists()]
+    own = redrawn(); todo = [f for f in files if (only is None or f.name in only) and f.name not in left and f.name[:25] not in own and not (out / f.name).exists()]
     if not todo: return
     if not model.exists():
-        print('Downloading the model (134 MB)'); model.parent.mkdir(parents=True, exist_ok=True); tmp = model.with_suffix('.part'); urllib.request.urlretrieve(MODEL, tmp); os.replace(tmp, model)
+        print('Downloading the model ' + model.name); model.parent.mkdir(parents=True, exist_ok=True); tmp = model.with_suffix('.part'); urllib.request.urlretrieve(url, tmp); os.replace(tmp, model)
     net = Upscaler(model); px = sum(int(m[3]) * int(m[4]) for f in todo if (m := hp.NAME.match(f.name))); did = 0; t0 = told = time.time()
     with open(skip, 'a') as log:
         for n, f in enumerate(todo, 1):
@@ -123,12 +162,12 @@ def main():
     usr, work, mods = map(Path, a); sub = re.sub(r'[^A-Za-z0-9]+', '', opt['--only']) or 'all'; src, big = work / 'originals' / sub, work / 'upscaled'
     print('1. Reading the pictures'); extract(usr, src, opt['--only'])
     print('2. Enlarging them'); upscale(src, big, work / '4x-PBRify_UpscalerV4.pth')
+    group = groups(src, work); print('   and the ones with writing, faces or soft shapes a second time, for those the other way suits better'); upscale(src, work / 'upscaled2', work / 'RealESRGAN_x4plus.pth', MODEL2, set(group) | {n for n, m in marked(work).items() if m in ('work', 'second')}, big / 'left alone.txt')
     print('3. Writing the packs')
     names = {f.name for f in src.glob('*.png')}
-    redone = work / 'redone'; marks = json.loads((work / 'review.json').read_text()) if (work / 'review.json').exists() else {}   # texture_review.py
-    own = {n for n, m in marks.items() if m == 'keep' or (m == 'work' and not (redone / n).exists())} & names
+    pick, own = chosen(names, work, group)
     if own: print("%d pictures stay the game's own, as marked in the texture review" % len(own)); names -= own
-    for label, times in (('4K', 4), ('1080p', 2)): hp.pack(str(big), str(mods / ('%s %s' % (opt['--name'], label)) / 'textures.hdp'), 4096, str(src), times, names, str(redone))
+    for label, times in (('4K', 4), ('1080p', 2)): hp.pack(str(big), str(mods / ('%s %s' % (opt['--name'], label)) / 'textures.hdp'), 4096, str(src), times, names, pick)
     print('Done. Switch on ONE of them in Settings > Mods.')
 
 

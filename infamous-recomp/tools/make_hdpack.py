@@ -128,8 +128,8 @@ def encode(job):
     return (cs, w, h, f, W, H, len(lev), fn, b''.join(lev)), None
 
 
-def pack(src, out, most, like=None, times=64, only=None, better=None):   # only: these names; better: a folder whose pictures are used instead
-    where = {x: os.path.join(r, x) for d in (src, better) if d for r, _, fs in os.walk(d) for x in fs if x.lower().endswith('.png') and (only is None or x in only)}
+def pack(src, out, most, like=None, times=64, only=None, pick=None):   # only: these names; pick: name -> the file to use instead of the one in src
+    where = {x: os.path.join(r, x) for r, _, fs in os.walk(src) for x in fs if x.lower().endswith('.png')} | (pick or {}); where = {x: f for x, f in where.items() if only is None or x in only}
     jobs = [(where[x], m, most) for x in sorted(where) if (m := NAME.match(x))]
     if not jobs: sys.exit('No pictures with the names of "extract" in ' + src)
     jobs = [(p, (m[0], *m.groups()), k, like, times) for p, m, k in jobs]; ents = []; at = (64 + 64 * len(jobs) + 4095) & ~4095

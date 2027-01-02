@@ -3,9 +3,11 @@
   texture_review.py <work folder of hd_textures.py> [<game folder>]
 
 Opens a page in the browser. Nothing leaves this PC: it listens on this PC only. Marks are kept in work folder/review.json:
-  good   fine as it is
+  good   PBRify's enlarged one is used
+  second Real-ESRGAN's is used (also without a mark, for writing, faces and soft shapes)
   keep   always the game's own picture
-  work   the enlarged one is not good enough: the game's own is used until a better one is in work folder/redone (same file name)
+  neither no enlarged one is good enough: the game's own is used until a better one is in work folder/redone (same file name)
+  work   the same, from before there were two to choose from: Real-ESRGAN's is used once it is made, and the page asks again
 hd_textures.py follows them the next time it writes the packs. With <game folder>, photos taken while an HD pack is on can be picked:
 the page then shows only what was on screen (the game lists it in photos/pictures, a folder this tool makes)."""
 import functools, io, json, os, sys, threading, time, webbrowser
@@ -16,19 +18,23 @@ import numpy as np
 from PIL import Image
 sys.path.insert(0, str(Path(__file__).parent))
 import make_hdpack as hp
+import hd_textures as hd
 
-MARKS = ('good', 'keep', 'work'); PORT = 8127
+MARKS = ('good', 'second', 'keep', 'neither', 'work'); PORT = 8127
 
 
 class Work:
     def __init__(self, root, game):
-        self.root = Path(root); self.big = self.root / 'upscaled'; self.redone = self.root / 'redone'; self.game = Path(game) if game else None
+        self.root = Path(root); self.big = self.root / 'upscaled'; self.big2 = self.root / 'upscaled2'; self.redone = self.root / 'redone'; self.game = Path(game) if game else None
         found = sorted((self.root / 'originals').glob('*')); self.src = {}
         for d in found:
             for f in d.glob('*.png'):
                 if hp.NAME.match(f.name): self.src.setdefault(f.name, f)
         if not self.src: sys.exit('No pictures in %s - run make-hd-textures.ps1 first' % (self.root / 'originals'))
+        whole = self.root / 'originals' / 'all'; self.group = {}
+        for d in [whole] if (whole / 'done.txt').exists() else found: self.group.update(hd.groups(d, self.root))
         self.lock = threading.Lock(); self.marks = self.read('review.json'); self.score = self.read('review-scores.json')
+        self.own = hd.redrawn()
         if self.game and (self.game / 'photos').is_dir(): (self.game / 'photos' / 'pictures').mkdir(exist_ok=True)
 
     def read(self, name):
@@ -52,17 +58,17 @@ class Work:
         return r
 
     def list(self):
-        have = {f.name for f in self.big.glob('*.png')}; redone = {f.name for f in self.redone.glob('*.png')} if self.redone.is_dir() else set()
-        return {'pics': [[n, n in have, self.marks.get(n, ''), self.score.get(n, -1), n in redone] for n in sorted(self.src)], 'photos': self.photos()}
+        have = {f.name for f in self.big.glob('*.png')}; second = {f.name for f in self.big2.glob('*.png')}; f = self.big / 'left alone.txt'; alone = (set(f.read_text().split()) if f.exists() else set()) | {n for n in self.src if n[:25] in self.own}; redone = {f.name for f in self.redone.glob('*.png')} if self.redone.is_dir() else set()
+        return {'pics': [[n, n in have, self.marks.get(n, ''), self.score.get(n, -1), n in redone, n in second, n in alone, self.group.get(n, '')] for n in sorted(self.src)], 'photos': self.photos()}
 
-    def better(self, name):
-        f = self.redone / name; return f if f.exists() else self.big / name
+    def file(self, name, which):   # which: 1 PBRify, 2 Real-ESRGAN, 3 made again
+        return {'2': self.big2, '3': self.redone}.get(which, self.big) / name
 
-    @functools.lru_cache(maxsize=6)
-    def packed(self, name, times, stamp):   # as it goes into the pack: colours matched to the game's, then made smaller
-        o = Image.open(self.src[name]).convert('RGBA'); im = Image.open(self.better(name)).convert('RGBA'); im, spoiled = hp.match(im, o)
+    @functools.lru_cache(maxsize=8)
+    def packed(self, name, which, times, stamp):   # as it goes into the pack: colours matched to the game's, then made smaller
+        o = Image.open(self.src[name]).convert('RGBA'); im, _ = hp.match(Image.open(self.file(name, which)).convert('RGBA'), o)
         while im.width > times * o.width: im = hp.premul_half(im)
-        return im, spoiled
+        return im
 
     def score_all(self):
         """How much was made up where the game's picture is smooth. High = worth a look."""
@@ -88,6 +94,12 @@ def png(im):
     b = io.BytesIO(); im.save(b, 'PNG', compress_level=1); return b.getvalue()
 
 
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    def handle_error(self, request, address):   # the browser no longer wanted it
+        if not isinstance(sys.exc_info()[1], ConnectionError): super().handle_error(request, address)
+
+
 class Page(BaseHTTPRequestHandler):
     work = None; protocol_version = 'HTTP/1.1'
     def log_message(self, *a): pass
@@ -108,13 +120,13 @@ class Page(BaseHTTPRequestHandler):
             if n not in w.src: return self.give(b'', 'text/plain', 404)
             if u.path == '/thumb':
                 im = Image.open(w.src[n]).convert('RGB'); im.thumbnail((160, 160), Image.Resampling.BOX); return self.give(png(im), 'image/png', keep=True)
-            solid = q.get('solid') == '1'
-            if u.path == '/old':
-                im = Image.open(w.src[n]); return self.give(png(im.convert('RGB' if solid else 'RGBA')), 'image/png')
+            show = {'t': lambda im: im.convert('RGBA'), 'a': lambda im: im.convert('RGBA').getchannel('A')}.get(q.get('m'), lambda im: im.convert('RGBA').convert('RGB'))
+            if u.path == '/old': return self.give(png(show(Image.open(w.src[n]))), 'image/png')
             if u.path == '/new':
-                f = w.better(n)
+                f = w.file(n, q.get('v'))
                 if not f.exists(): return self.give(b'', 'text/plain', 404)
-                im, _ = w.packed(n, 2 if q.get('x') == '2' else 4, f.stat().st_mtime_ns); return self.give(png(im.convert('RGB') if solid else im), 'image/png')
+                return self.give(png(show(w.packed(n, q.get('v'), 2 if q.get('x') == '2' else 4, f.stat().st_mtime_ns))), 'image/png')
+        except ConnectionError: raise
         except (OSError, ValueError) as e: return self.give(str(e).encode(), 'text/plain', 500)
         self.give(b'', 'text/plain', 404)
 
@@ -130,7 +142,7 @@ class Page(BaseHTTPRequestHandler):
 def main():
     if len(sys.argv) not in (2, 3): sys.exit(__doc__)
     Page.work = w = Work(*(sys.argv[1:] + [None])[:2]); url = 'http://127.0.0.1:%d/' % PORT
-    try: s = ThreadingHTTPServer(('127.0.0.1', PORT), Page)
+    try: s = Server(('127.0.0.1', PORT), Page)
     except OSError: sys.exit('Already open? Look at ' + url)
     threading.Thread(target=w.score_all, daemon=True).start()
     print('%d pictures. The page is at %s\nKeep this window open while you use it; Ctrl+C closes it.' % (len(w.src), url), flush=True)
