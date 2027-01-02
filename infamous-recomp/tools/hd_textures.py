@@ -5,7 +5,7 @@
 1. reads every different picture out of the game's archives (work folder/originals)
 2. enlarges them 4x with PBRify_UpscalerV4 by Kim2091 (CC0, openmodeldb.info; made for game textures of that time) (work folder/upscaled),
    and the ones with writing, faces or soft shapes also with RealESRGAN_x4plus by Xintao Wang and others (BSD 3-Clause), which keeps
-   letters, skin and glows cleaner (work folder/upscaled2). texture_review.py shows both; without a mark those groups use the second
+   letters, skin and glows cleaner (work folder/upscaled2). texture_review.py shows both; without a mark writing and soft shapes use the second
 3. writes two mods, "<name> 4K" (4x) and "<name> 1080p" (2x); switch on one of them in Settings > Mods.
 
 It can be stopped at any time and goes on where it was. Pictures that hold directions instead of colours (normal maps) keep the game's own:
@@ -129,12 +129,12 @@ def chosen(names, work, group):
         if m == 'keep': own.add(n)
         elif redone.exists(): pick[n] = str(redone)
         elif m == 'neither': own.add(n)
-        elif (m in ('second', 'work') or (not m and n in group)) and second.exists(): pick[n] = str(second)
+        elif (m in ('second', 'work') or (not m and group.get(n) in ('writing', 'soft'))) and second.exists(): pick[n] = str(second)
         elif m == 'work': own.add(n)
     return pick, own
 
 
-def upscale(src, out, model, url=MODEL, only=None, skip=None):
+def upscale(src, out, model, url=MODEL, only=None, skip=None, shapes=False):   # shapes: the extra layer (graffiti, glows) is enlarged by the model too
     out.mkdir(parents=True, exist_ok=True); files = sorted(src.glob('*.png')); skip = skip or out / 'left alone.txt'
     left = set(skip.read_text().split()) if skip.exists() else set()
     own = redrawn(); todo = [f for f in files if (only is None or f.name in only) and f.name not in left and f.name[:25] not in own and not (out / f.name).exists()]
@@ -147,7 +147,9 @@ def upscale(src, out, model, url=MODEL, only=None, skip=None):
             im = Image.open(f).convert('RGBA'); a = np.asarray(im, np.float32); w, h = im.size
             if no_colour(a): log.write(f.name + '\n'); log.flush()
             else:
-                r = Image.fromarray((net.up(a[..., :3] / 255) * 255 + 0.5).astype(np.uint8)); r.putalpha(im.getchannel('A').resize((w * 4, h * 4), Image.Resampling.BICUBIC))
+                r = Image.fromarray((net.up(a[..., :3] / 255) * 255 + 0.5).astype(np.uint8)); al = im.getchannel('A').resize((w * 4, h * 4), Image.Resampling.BICUBIC)
+                if shapes and a[..., 3].std() > 4: al = Image.fromarray(np.clip(net.up(np.repeat(a[..., 3:], 3, 2) / 255).mean(-1) * 255 + 0.5, a[..., 3].min(), a[..., 3].max()).astype(np.uint8))
+                r.putalpha(al)
                 tmp = out / (f.name + '.part'); r.save(tmp, 'PNG', compress_level=1); os.replace(tmp, out / f.name)
             did += w * h
             if time.time() - told > 15 or n == len(todo):
@@ -162,7 +164,7 @@ def main():
     usr, work, mods = map(Path, a); sub = re.sub(r'[^A-Za-z0-9]+', '', opt['--only']) or 'all'; src, big = work / 'originals' / sub, work / 'upscaled'
     print('1. Reading the pictures'); extract(usr, src, opt['--only'])
     print('2. Enlarging them'); upscale(src, big, work / '4x-PBRify_UpscalerV4.pth')
-    group = groups(src, work); print('   and the ones with writing, faces or soft shapes a second time, for those the other way suits better'); upscale(src, work / 'upscaled2', work / 'RealESRGAN_x4plus.pth', MODEL2, set(group) | {n for n, m in marked(work).items() if m in ('work', 'second')}, big / 'left alone.txt')
+    group = groups(src, work); print('   and the ones with writing, faces or soft shapes a second time, for those the other way suits better'); upscale(src, work / 'upscaled2', work / 'RealESRGAN_x4plus.pth', MODEL2, set(group) | {n for n, m in marked(work).items() if m in ('work', 'second')}, big / 'left alone.txt', True)
     print('3. Writing the packs')
     names = {f.name for f in src.glob('*.png')}
     pick, own = chosen(names, work, group)

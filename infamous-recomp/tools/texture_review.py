@@ -4,7 +4,7 @@
 
 Opens a page in the browser. Nothing leaves this PC: it listens on this PC only. Marks are kept in work folder/review.json:
   good   PBRify's enlarged one is used
-  second Real-ESRGAN's is used (also without a mark, for writing, faces and soft shapes)
+  second Real-ESRGAN's is used (also without a mark, for writing and soft shapes)
   keep   always the game's own picture
   neither no enlarged one is good enough: the game's own is used until a better one is in work folder/redone (same file name)
   work   the same, from before there were two to choose from: Real-ESRGAN's is used once it is made, and the page asks again

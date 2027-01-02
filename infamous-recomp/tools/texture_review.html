@@ -55,7 +55,7 @@ function draw(){const n=Math.max(1,Math.ceil(cur.length/PER));page=Math.min(page
  $('pg').textContent=`Page ${page+1} of ${n}`;$('prevp').disabled=!page;$('nextp').disabled=page>=n-1}
 const url=(k,p,v)=>`/${k}?n=${encodeURIComponent(p.n)}&x=${x}&m=${MODES[mode][0]}&v=${v||0}`,first=p=>p.redone?3:p.have?1:0;
 function put(i,src){const e=$(i);e.style.visibility='hidden';if(src)e.src=src;else e.removeAttribute('src')}
-function open(i,same){if(i<0||i>=cur.length)return;keep();at=i;const p=cur[i];if(!same){$('note').value=p.note;$('saved').textContent=p.note?'Saved':''}$('view').classList.add('open');$('old').src=url('old',p);if(!same)ver=p.redone||p.mark=='good'||!p.second?1:p.mark=='second'||p.kind?2:1;
+function open(i,same){if(i<0||i>=cur.length)return;keep();at=i;const p=cur[i];if(!same){$('note').value=p.note;$('saved').textContent=p.note?'Saved':''}$('view').classList.add('open');$('old').src=url('old',p);if(!same)ver=p.redone||p.mark=='good'||!p.second?1:p.mark=='second'||p.kind=='writing'||p.kind=='soft'?2:1;
  put('new',first(p)&&url('new',p,first(p)));put('alt',p.second&&url('new',p,2));
  msg(p.alone?'Left as it is on purpose: it holds light directions, or it is a button prompt the port draws itself.':first(p)?(p.second?'':'Real-ESRGAN\u2019s version is not made yet.'):'Not enlarged yet.');
  $('name').textContent=p.n;$('pos').textContent=`${i+1} of ${cur.length}`;marks();if(!same)fit();else place();const q=cur[i+1];if(q&&q.have)setTimeout(()=>{if(at==i){new Image().src=url('new',q,first(q));if(q.second)new Image().src=url('new',q,2)}},600)}
