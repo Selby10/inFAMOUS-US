@@ -121,14 +121,33 @@ def groups(src, work):   # {name: 'writing', 'faces' or 'soft'}
 def marked(work): return json.loads((work / 'review.json').read_text()) if (work / 'review.json').exists() else {}   # texture_review.py
 
 
+def write_marks(work, marks):
+    tmp = work / 'review.json.part'; tmp.write_text(json.dumps(marks, indent=0, sort_keys=True)); os.replace(tmp, work / 'review.json')
+
+
+def new_redone(work):   # a picture that was made again is looked at again: its mark was about the one before
+    f = work / 'review-redone.json'; seen = json.loads(f.read_text()) if f.exists() else {}; now = {p.name: p.stat().st_size for p in (work / 'redone').glob('*.png')}
+    new = {n for n in now if seen.get(n) != now[n]}
+    if new: write_marks(work, {n: m for n, m in marked(work).items() if n not in new}); f.write_text(json.dumps(now))
+
+
+def second_pass(src, work, group, left):
+    """Only what the first way was not good for, or nobody looked at. What was turned down before this one existed is asked about again."""
+    marks = marked(work); f = work / 'review-notes.json'; notes = json.loads(f.read_text()) if f.exists() else {}; out = work / 'upscaled2'
+    want = {n for n in group if marks.get(n) != 'good'} | {n for n, m in marks.items() if m != 'good'}
+    again = {n for n, m in marks.items() if (m == 'neither' or (m == 'keep' and n in notes)) and not (out / n).exists()}
+    print('   %d pictures the other way too: what you turned down, and writing and soft shapes without a mark' % len(want)); upscale(src, out, work / 'RealESRGAN_x4plus.pth', MODEL2, want, left, True)
+    again = {n for n in again if (out / n).exists()}
+    if again: write_marks(work, {n: 'work' if n in again else m for n, m in marked(work).items()}); print('   %d of them are marked Look again in the texture review' % len(again))
+
+
 def chosen(names, work, group):
     """Which file each picture is made from, as marked in the texture review: {name: file}, and the ones that stay the game's own."""
     marks = marked(work); pick, own = {}, set()
     for n in names:
         m = marks.get(n, ''); redone, second = work / 'redone' / n, work / 'upscaled2' / n
-        if m == 'keep': own.add(n)
-        elif redone.exists(): pick[n] = str(redone)
-        elif m == 'neither': own.add(n)
+        if m in ('keep', 'neither'): own.add(n)
+        elif redone.exists() and m != 'second': pick[n] = str(redone)
         elif (m in ('second', 'work') or (not m and group.get(n) in ('writing', 'soft'))) and second.exists(): pick[n] = str(second)
         elif m == 'work': own.add(n)
     return pick, own
@@ -164,7 +183,7 @@ def main():
     usr, work, mods = map(Path, a); sub = re.sub(r'[^A-Za-z0-9]+', '', opt['--only']) or 'all'; src, big = work / 'originals' / sub, work / 'upscaled'
     print('1. Reading the pictures'); extract(usr, src, opt['--only'])
     print('2. Enlarging them'); upscale(src, big, work / '4x-PBRify_UpscalerV4.pth')
-    group = groups(src, work); print('   and the ones with writing, faces or soft shapes a second time, for those the other way suits better'); upscale(src, work / 'upscaled2', work / 'RealESRGAN_x4plus.pth', MODEL2, set(group) | {n for n, m in marked(work).items() if m in ('work', 'second')}, big / 'left alone.txt', True)
+    new_redone(work); group = groups(src, work); second_pass(src, work, group, big / 'left alone.txt')
     print('3. Writing the packs')
     names = {f.name for f in src.glob('*.png')}
     pick, own = chosen(names, work, group)

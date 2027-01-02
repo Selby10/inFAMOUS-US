@@ -6,7 +6,7 @@ Opens a page in the browser. Nothing leaves this PC: it listens on this PC only.
   good   PBRify's enlarged one is used
   second Real-ESRGAN's is used (also without a mark, for writing and soft shapes)
   keep   always the game's own picture
-  neither no enlarged one is good enough: the game's own is used until a better one is in work folder/redone (same file name)
+  neither no enlarged one is good enough: the game's own is used until a better one is in work folder/redone (same file name). When that comes, the old mark goes and the page asks again
   work   the same, from before there were two to choose from: Real-ESRGAN's is used once it is made, and the page asks again
 Notes (what a sign says, what to change) are for whoever makes the better one: work folder/review-notes.json.
 hd_textures.py follows the marks the next time it writes the packs. With <game folder>, photos taken while an HD pack is on can be picked:
@@ -34,7 +34,7 @@ class Work:
         if not self.src: sys.exit('No pictures in %s - run make-hd-textures.ps1 first' % (self.root / 'originals'))
         whole = self.root / 'originals' / 'all'; self.group = {}
         for d in [whole] if (whole / 'done.txt').exists() else found: self.group.update(hd.groups(d, self.root))
-        self.lock = threading.Lock(); self.marks = self.read('review.json'); self.notes = self.read('review-notes.json'); self.score = self.read('review-scores.json')
+        hd.new_redone(self.root); self.lock = threading.Lock(); self.marks = self.read('review.json'); self.notes = self.read('review-notes.json'); self.score = self.read('review-scores.json')
         self.own = hd.redrawn()
         if self.game and (self.game / 'photos').is_dir(): (self.game / 'photos' / 'pictures').mkdir(exist_ok=True)
 
